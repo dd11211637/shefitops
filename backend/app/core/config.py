@@ -93,3 +93,12 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def get_repo_root() -> Path:
+    """Resolve repository root cleanly on both host (backend/app/...) and Docker (/app/app/...)."""
+    here = Path(__file__).resolve()
+    for candidate in (here.parents[2], here.parents[3]):
+        if (candidate / "skills").exists() or (candidate / "evals").exists():
+            return candidate
+    return here.parents[3]

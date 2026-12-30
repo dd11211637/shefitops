@@ -7,13 +7,13 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from app.core.config import get_repo_root
 from app.core.enums import (
     AdPlatform,
     Category,
@@ -36,7 +36,7 @@ from app.db.models import (
     Store,
 )
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+_REPO_ROOT = get_repo_root()
 _TAXONOMY_PATH = _REPO_ROOT / "data" / "seeds" / "pain_point_taxonomy.json"
 
 _VALID_CATEGORIES = {c.value for c in Category}

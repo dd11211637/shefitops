@@ -29,6 +29,10 @@ services:
       - .env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-shefitops}:${POSTGRES_PASSWORD:-change_me_strong_db_password}@db:5432/${POSTGRES_DB:-shefitops}
+    volumes:
+      - ./data:/app/data
+      - ./skills:/app/skills:ro
+      - ./evals:/app/evals
     ports:
       - "${APP_PORT:-8000}:8000"
     depends_on:

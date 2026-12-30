@@ -7,12 +7,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_repo_root
 from app.core.enums import ErrorCode
 from app.core.errors import AppError
 from app.db.models import SkillRegistry
 from app.harness.kb_service import parse_markdown_frontmatter
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+_REPO_ROOT = get_repo_root()
 _SKILLS_DIR = _REPO_ROOT / "skills"
 
 

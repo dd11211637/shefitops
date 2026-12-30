@@ -31,6 +31,10 @@ services:
     environment:
       APP_ENV: prod
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-shefitops}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-shefitops}
+    volumes:
+      - ./data:/app/data
+      - ./skills:/app/skills:ro
+      - ./evals:/app/evals
     networks:
       - shefitops_internal
     depends_on:

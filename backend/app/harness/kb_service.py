@@ -9,12 +9,12 @@ from rank_bm25 import BM25Okapi
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import get_repo_root, get_settings
 from app.db.models import KbChunk, KbDocument
 
 logger = logging.getLogger(__name__)
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+_REPO_ROOT = get_repo_root()
 _KB_DOCS_DIR = _REPO_ROOT / "data" / "seeds" / "kb_docs"
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)
 _TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]")

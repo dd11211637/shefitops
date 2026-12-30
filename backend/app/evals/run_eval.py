@@ -14,10 +14,11 @@ from sqlalchemy.orm import Session
 from app.agents.conflict_checker import detect_cross_artifact_conflicts
 from app.agents.guardrails import validate_subagent_output
 from app.agents.schemas import AdsPlan, ListingDraft
+from app.core.config import get_repo_root
 from app.db.session import get_session_factory
 from app.harness.rules_service import scan_compliance, seed_compliance_rules
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = get_repo_root()
 DEFAULT_GOLDEN_SET = REPO_ROOT / "evals" / "golden_set.jsonl"
 DEFAULT_RESULTS_FILE = REPO_ROOT / "evals" / "results" / "latest.json"
 

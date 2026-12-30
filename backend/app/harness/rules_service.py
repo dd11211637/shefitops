@@ -7,11 +7,12 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_repo_root
 from app.core.enums import ErrorCode, RuleMatchType, RuleSeverity
 from app.core.errors import AppError
 from app.db.models import ComplianceRule, SystemMeta
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+_REPO_ROOT = get_repo_root()
 _RULES_SEED_PATH = _REPO_ROOT / "data" / "seeds" / "compliance_rules_seed.json"
 
 _REDOS_SUSPECT_RE = re.compile(r"\((?:[^()]*[+*][^()]*)\)[+*{]")
