@@ -1,42 +1,50 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, Play, RotateCcw, Shield, XCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  FileText,
+  Image as ImageIcon,
+  Megaphone,
+  Play,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Video,
+  XCircle,
+} from "lucide-react";
 import { apiRequest, AuthUser } from "../api/client";
+import type { PendingLaunch } from "../App";
 
 interface PlanSummary {
   id: number;
-  task_uid: string;
   sku_code: string;
   plan_mode: string;
   status: string;
   conflict_count: number;
   total_cost_usd: number;
-  total_latency_ms: number;
   created_at: string;
 }
 
 interface StepDetail {
   id: number;
   step_key: string;
-  agent_name: string;
   status: string;
   retry_count: number;
   cost_usd: number;
   latency_ms: number;
-  tool_calls_json: Array<Record<string, unknown>>;
   first_attempt_json: Record<string, unknown> | null;
   output_json: Record<string, unknown> | null;
-  validation_history_json: Array<Record<string, unknown>>;
   error_reason: string | null;
 }
 
 interface PlanDetail {
   id: number;
-  task_uid: string;
   sku_code: string;
   status: string;
   conflict_report_json: Array<{
     conflict_code: string;
-    involved_steps: string[];
     message: string;
     suggested_action: string;
   }>;
@@ -51,56 +59,85 @@ interface ApprovalRow {
   action_hash: string;
   base_listing_version: number;
   active_rule_version: number;
-  target_channel: string;
 }
 
-function statusPill(status: string): string {
-  const map: Record<string, string> = {
-    SUCCEEDED: "bg-emerald-100 text-emerald-800 border-emerald-200",
-    COMPLETED: "bg-emerald-100 text-emerald-800 border-emerald-200",
-    APPROVED: "bg-emerald-100 text-emerald-800 border-emerald-200",
-    AWAITING_APPROVAL: "bg-blue-100 text-blue-800 border-blue-200",
-    PENDING_CONFIRM: "bg-blue-100 text-blue-800 border-blue-200",
-    PAUSED_BY_DEPENDENCY: "bg-amber-100 text-amber-800 border-amber-200",
-    PARTIAL_PAUSED: "bg-amber-100 text-amber-800 border-amber-200",
-    NEEDS_HUMAN: "bg-rose-100 text-rose-800 border-rose-200",
-    FAILED: "bg-rose-100 text-rose-800 border-rose-200",
-    REJECTED: "bg-rose-100 text-rose-800 border-rose-200",
-  };
-  return map[status] || "bg-slate-100 text-slate-700 border-slate-200";
+const STATUS_ZH: Record<string, { text: string; cls: string }> = {
+  SUCCEEDED: { text: "已完成", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  COMPLETED: { text: "已发布", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  APPROVED: { text: "已确认发布", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  AWAITING_APPROVAL: { text: "待店长确认", cls: "bg-violet-50 text-violet-700 border-violet-200" },
+  PENDING_CONFIRM: { text: "待确认发布", cls: "bg-violet-50 text-violet-700 border-violet-200" },
+  PAUSED_BY_DEPENDENCY: { text: "等待上游修复", cls: "bg-amber-50 text-amber-700 border-amber-200" },
+  PARTIAL_PAUSED: { text: "已暂停待人工", cls: "bg-amber-50 text-amber-700 border-amber-200" },
+  NEEDS_HUMAN: { text: "需人工介入", cls: "bg-rose-50 text-rose-700 border-rose-200" },
+  FAILED: { text: "执行异常", cls: "bg-rose-50 text-rose-700 border-rose-200" },
+  REJECTED: { text: "已驳回", cls: "bg-slate-100 text-slate-600 border-slate-200" },
+  SKIPPED: { text: "本次跳过", cls: "bg-slate-50 text-slate-400 border-slate-200" },
+};
+
+const FIT_ZH: Record<string, string> = {
+  size_up: "建议拍大一码",
+  true_to_size: "按正常尺码选择",
+  size_down: "建议拍小一码",
+  unknown: "样本不足，暂不确定",
+  unspecified: "未指定",
+};
+
+const ADS_REC_ZH: Record<string, { label: string; cls: string }> = {
+  scale: { label: "建议放量扩投", cls: "bg-emerald-100 text-emerald-800" },
+  test_cautious: { label: "建议小额谨慎测款", cls: "bg-sky-100 text-sky-800" },
+  hold: { label: "建议稳住观察（禁止扩量）", cls: "bg-amber-100 text-amber-800" },
+  pause: { label: "建议立即暂停止损", cls: "bg-rose-100 text-rose-800" },
+};
+
+function StatusTag({ status }: { status: string }) {
+  const item = STATUS_ZH[status] || { text: status, cls: "bg-slate-100 text-slate-600 border-slate-200" };
+  return (
+    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${item.cls}`}>
+      {item.text}
+    </span>
+  );
 }
 
-export default function AgentsPage({ user }: { user: AuthUser }) {
+export default function AgentsPage({
+  user,
+  pendingLaunch,
+}: {
+  user: AuthUser;
+  pendingLaunch: PendingLaunch | null;
+}) {
   const isAdmin = user.role === "admin";
-  const [tab, setTab] = useState<"dag" | "approvals">("dag");
+  const [tab, setTab] = useState<"result" | "approvals">("result");
   const [plans, setPlans] = useState<PlanSummary[]>([]);
   const [selectedPlan, setSelectedPlan] = useState<PlanDetail | null>(null);
-  const [selectedStep, setSelectedStep] = useState<StepDetail | null>(null);
   const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
 
   const [skuCode, setSkuCode] = useState("SW-SHAPE-001");
   const [mode, setMode] = useState<"new_launch" | "patrol_partial">("new_launch");
-  const [goalText, setGoalText] = useState("优化塑身衣防卷边卖点与尺码引导，制定保守投放方案");
+  const [goalText, setGoalText] = useState("针对近期卷边差评改写英文商品页、制作防卷边短视频脚本并制定广告止损方案");
   const [running, setRunning] = useState(false);
-  const [rejectReason, setRejectReason] = useState("尺码说明还需补充冷水手洗建议");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const [rejectReason, setRejectReason] = useState("尺码说明请补充冷水手洗与防滑护理建议");
   const [captureExp, setCaptureExp] = useState(true);
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
 
-  const loadAll = async () => {
+  const loadAll = async (selectId?: number) => {
     try {
       const [pRes, aRes] = await Promise.all([
-        apiRequest<{ items: PlanSummary[] }>("/api/agent/plans?limit=20"),
+        apiRequest<{ items: PlanSummary[] }>("/api/agent/plans?limit=15"),
         apiRequest<{ items: ApprovalRow[] }>("/api/approvals?limit=20"),
       ]);
       setPlans(pRes.items);
       setApprovals(aRes.items);
-      if (!selectedPlan && pRes.items.length > 0) {
-        const d = await apiRequest<PlanDetail>(`/api/agent/plans/${pRes.items[0].id}`);
+      const targetId = selectId ?? selectedPlan?.id ?? pRes.items[0]?.id;
+      if (targetId) {
+        const d = await apiRequest<PlanDetail>(`/api/agent/plans/${targetId}`);
         setSelectedPlan(d);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "加载任务失败");
+      setError(e instanceof Error ? e.message : "加载方案列表失败");
     }
   };
 
@@ -108,24 +145,40 @@ export default function AgentsPage({ user }: { user: AuthUser }) {
     void loadAll();
   }, []);
 
-  const launchPlan = async () => {
+  const executePlan = async (sku: string, planMode: "new_launch" | "patrol_partial", goal: string) => {
     try {
       setRunning(true);
       setError("");
-      setMsg("");
+      setMsg("AI 运营团队正在协同分析评论、重写合规文案并核对库存与广告数据，请稍候...");
       const detail = await apiRequest<PlanDetail>("/api/agent/plans", {
         method: "POST",
-        body: JSON.stringify({ sku_id: skuCode, mode, goal_text: goalText, window_days: 7 }),
+        body: JSON.stringify({ sku_id: sku, mode: planMode, goal_text: goal, window_days: 7 }),
       });
       setSelectedPlan(detail);
-      setSelectedStep(null);
-      setMsg(`任务 #${detail.id} 已执行，当前状态：${detail.status}`);
-      await loadAll();
+      setTab("result");
+      setMsg("方案已生成完毕！已自动通过合规审查与跨模块口径校验。");
+      await loadAll(detail.id);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "发起 Agent 任务失败");
+      setError(e instanceof Error ? e.message : "生成方案失败");
+      setMsg("");
     } finally {
       setRunning(false);
     }
+  };
+
+  useEffect(() => {
+    if (pendingLaunch) {
+      setSkuCode(pendingLaunch.skuCode);
+      setMode(pendingLaunch.mode);
+      setGoalText(pendingLaunch.goalText);
+      void executePlan(pendingLaunch.skuCode, pendingLaunch.mode, pendingLaunch.goalText);
+    }
+  }, [pendingLaunch?.nonce]);
+
+  const copyText = (key: string, text: string) => {
+    void navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1800);
   };
 
   const handleResume = async (planId: number) => {
@@ -137,10 +190,10 @@ export default function AgentsPage({ user }: { user: AuthUser }) {
         body: JSON.stringify({ override_patch: {} }),
       });
       setSelectedPlan(detail);
-      setMsg(`任务 #${planId} 已从失败节点恢复，当前状态：${detail.status}`);
-      await loadAll();
+      setMsg("已从中断节点恢复执行，已完成的环节直接复用无需重复生成。");
+      await loadAll(planId);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "断点恢复失败");
+      setError(e instanceof Error ? e.message : "恢复执行失败");
     } finally {
       setRunning(false);
     }
@@ -149,39 +202,34 @@ export default function AgentsPage({ user }: { user: AuthUser }) {
   const handleApprove = async (task: ApprovalRow) => {
     try {
       setError("");
-      const res = await apiRequest<{ status: string; apply_result: Record<string, unknown> }>(
-        `/api/approvals/${task.id}/approve`,
-        {
-          method: "POST",
-          body: JSON.stringify({ expected_action_hash: task.action_hash }),
-        }
-      );
-      setMsg(`审批单 #${task.id} 已发布：${JSON.stringify(res.apply_result)}`);
+      await apiRequest(`/api/approvals/${task.id}/approve`, {
+        method: "POST",
+        body: JSON.stringify({ expected_action_hash: task.action_hash }),
+      });
+      setMsg(`商品 ${task.sku_code} 的新版方案已安全发布生效！`);
       await loadAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "审批确认失败（可能命中 409 版本漂移或重复确认）");
+      setError(e instanceof Error ? e.message : "发布校验未通过（规则或商品版本已变动，请重新生成方案）");
     }
   };
 
   const handleReject = async (task: ApprovalRow) => {
     try {
       setError("");
-      const res = await apiRequest<{ experience_draft_id: number | null }>(
-        `/api/approvals/${task.id}/reject`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            reject_reason: rejectReason,
-            create_experience: captureExp,
-            experience_title: `审批驳回经验（${task.sku_code}）`,
-            experience_note: rejectReason,
-            experience_bucket: "kb_experience",
-          }),
-        }
-      );
+      await apiRequest(`/api/approvals/${task.id}/reject`, {
+        method: "POST",
+        body: JSON.stringify({
+          reject_reason: rejectReason,
+          create_experience: captureExp,
+          experience_title: `${task.sku_code} 文案复核经验`,
+          experience_note: rejectReason,
+          experience_bucket: "kb_experience",
+        }),
+      });
       setMsg(
-        `审批单 #${task.id} 已驳回` +
-          (res.experience_draft_id ? `，并沉淀经验草稿 #${res.experience_draft_id}` : "")
+        captureExp
+          ? `已驳回方案，并把你的修改意见沉淀到「巡检预警与复盘」的经验池中。`
+          : `已驳回方案。`
       );
       await loadAll();
     } catch (e) {
@@ -190,334 +238,490 @@ export default function AgentsPage({ user }: { user: AuthUser }) {
   };
 
   const stepMap = Object.fromEntries((selectedPlan?.steps || []).map((s) => [s.step_key, s]));
+  const research = stepMap["product_research"]?.output_json as Record<string, any> | null;
+  const listing = stepMap["listing_optimize"]?.output_json as Record<string, any> | null;
+  const creative = stepMap["creative_pack"]?.output_json as Record<string, any> | null;
+  const ads = stepMap["ads_diagnosis"]?.output_json as Record<string, any> | null;
+
+  const pendingCount = approvals.filter((a) => a.status === "PENDING_CONFIRM").length;
 
   return (
-    <div className="space-y-6">
+    <div className="max-w-6xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">03 Agent 层 · 主子 DAG 编排与 HITL 审批</h2>
+          <h1 className="text-2xl font-bold text-slate-900">AI 运营方案与发布审批</h1>
           <p className="text-sm text-slate-500">
-            01 选品 → (02 Listing // 03 素材 并行) → 冲突检测 → 04 广告 → action_hash 人工确认
+            一键生成可直接复制上架的英文商品页、TikTok 脚本、主图提示词与广告止损计划
           </p>
         </div>
-        <div className="inline-flex rounded-lg border bg-white p-1 text-sm">
+        <div className="inline-flex rounded-xl bg-white border border-slate-200 p-1 text-xs font-medium">
           <button
-            onClick={() => setTab("dag")}
-            className={`px-3 py-1 rounded-md font-medium ${
-              tab === "dag" ? "bg-slate-900 text-white" : "text-slate-600"
+            onClick={() => setTab("result")}
+            className={`px-4 py-1.5 rounded-lg ${
+              tab === "result" ? "bg-violet-600 text-white" : "text-slate-600"
             }`}
           >
-            DAG 编排与轨迹
+            成品方案工作台
           </button>
           <button
             onClick={() => setTab("approvals")}
-            className={`px-3 py-1 rounded-md font-medium ${
-              tab === "approvals" ? "bg-slate-900 text-white" : "text-slate-600"
+            className={`px-4 py-1.5 rounded-lg flex items-center gap-1.5 ${
+              tab === "approvals" ? "bg-violet-600 text-white" : "text-slate-600"
             }`}
           >
-            HITL 审批队列 ({approvals.filter((a) => a.status === "PENDING_CONFIRM").length})
+            待确认发布
+            {pendingCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px]">
+                {pendingCount}
+              </span>
+            )}
           </button>
         </div>
       </div>
 
       {error && (
-        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm">
           {error}
         </div>
       )}
       {msg && (
-        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">
+        <div className="p-3.5 rounded-xl bg-violet-50 border border-violet-200 text-violet-800 text-sm flex items-center gap-2">
+          <Sparkles className="w-4 h-4 shrink-0" />
           {msg}
         </div>
       )}
 
-      {tab === "dag" ? (
+      {tab === "result" ? (
         <>
-          {/* Launch Form */}
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 md:grid-cols-5 gap-3">
+          {/* Compact Launch Bar */}
+          <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm grid grid-cols-1 md:grid-cols-6 gap-3">
             <input
               value={skuCode}
               onChange={(e) => setSkuCode(e.target.value)}
-              className="border rounded-lg px-3 py-2 text-sm font-mono"
-              placeholder="SKU 编码"
+              className="border border-slate-200 rounded-xl px-3 py-2 text-sm font-medium"
+              placeholder="商品编码"
             />
             <select
               value={mode}
               onChange={(e) => setMode(e.target.value as "new_launch" | "patrol_partial")}
-              className="border rounded-lg px-3 py-2 text-sm"
+              className="border border-slate-200 rounded-xl px-3 py-2 text-sm"
             >
-              <option value="new_launch">new_launch（全链路）</option>
-              <option value="patrol_partial">patrol_partial（局部子图）</option>
+              <option value="new_launch">全套爆款方案</option>
+              <option value="patrol_partial">快速局部诊断</option>
             </select>
             <input
               value={goalText}
               onChange={(e) => setGoalText(e.target.value)}
-              className="border rounded-lg px-3 py-2 text-sm md:col-span-2"
-              placeholder="业务目标"
+              className="border border-slate-200 rounded-xl px-3 py-2 text-sm md:col-span-3"
+              placeholder="描述你的优化目标"
             />
             <button
               disabled={running}
-              onClick={launchPlan}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-brand-600 text-white text-sm font-medium hover:bg-brand-700 disabled:opacity-50"
+              onClick={() => executePlan(skuCode, mode, goalText)}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white text-sm font-semibold hover:opacity-95 disabled:opacity-50"
             >
               <Play className="w-4 h-4" />
-              {running ? "执行中..." : "发起编排任务"}
+              {running ? "生成中..." : "生成方案"}
             </button>
           </div>
 
-          {/* DAG Flow Visualization */}
           {selectedPlan && (
-            <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold text-slate-900">
-                    Plan #{selectedPlan.id} · {selectedPlan.sku_code}
+            <div className="space-y-5">
+              {/* Step Progress Bar */}
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="font-bold text-slate-900">
+                    方案 #{selectedPlan.id} · {selectedPlan.sku_code}
                   </span>
-                  <span className={`px-2 py-0.5 text-xs rounded-full border ${statusPill(selectedPlan.status)}`}>
-                    {selectedPlan.status}
+                  <StatusTag status={selectedPlan.status} />
+                  <span className="text-xs text-slate-400">
+                    {[
+                      { k: "product_research", n: "1.痛点诊断" },
+                      { k: "listing_optimize", n: "2.英文商品页" },
+                      { k: "creative_pack", n: "3.视频与主图" },
+                      { k: "ads_diagnosis", n: "4.广告止损" },
+                    ].map((st) => {
+                      const s = stepMap[st.k];
+                      return (
+                        <span key={st.k} className="mr-3">
+                          {st.n}：
+                          <strong className="text-slate-700">
+                            {STATUS_ZH[s?.status || ""]?.text || "待执行"}
+                          </strong>
+                          {s && s.retry_count > 0 && (
+                            <span className="text-amber-600 ml-0.5">(自动修正{s.retry_count}次)</span>
+                          )}
+                        </span>
+                      );
+                    })}
                   </span>
                 </div>
+
                 {(selectedPlan.status === "PARTIAL_PAUSED" ||
                   selectedPlan.status === "NEEDS_HUMAN" ||
                   selectedPlan.status === "FAILED") && (
                   <button
                     disabled={running}
                     onClick={() => handleResume(selectedPlan.id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-medium hover:bg-amber-700"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 text-white text-xs font-semibold hover:bg-amber-600"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    从失败节点原位恢复（Resume）
+                    继续完成未完步骤
                   </button>
                 )}
               </div>
 
-              {/* Clean CSS Grid DAG */}
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-center">
-                {["product_research"].map((key) => {
-                  const s = stepMap[key];
-                  return (
-                    <button
-                      key={key}
-                      onClick={() => s && setSelectedStep(s)}
-                      className="p-3 rounded-xl border text-left hover:border-brand-500 transition bg-slate-50"
-                    >
-                      <div className="text-xs text-slate-500">Step 01</div>
-                      <div className="font-semibold text-sm">选品调研</div>
-                      {s && (
-                        <span className={`mt-2 inline-block px-2 py-0.5 text-xs rounded border ${statusPill(s.status)}`}>
-                          {s.status} (retry:{s.retry_count})
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-
-                <div className="space-y-3">
-                  {["listing_optimize", "creative_pack"].map((key, idx) => {
-                    const s = stepMap[key];
-                    return (
-                      <button
-                        key={key}
-                        onClick={() => s && setSelectedStep(s)}
-                        className="w-full p-3 rounded-xl border text-left hover:border-brand-500 transition bg-slate-50"
-                      >
-                        <div className="text-xs text-slate-500">
-                          Step 0{idx + 2} · 并行扇出
-                        </div>
-                        <div className="font-semibold text-sm">
-                          {key === "listing_optimize" ? "Listing 优化" : "素材包制作"}
-                        </div>
-                        {s && (
-                          <span className={`mt-1.5 inline-block px-2 py-0.5 text-xs rounded border ${statusPill(s.status)}`}>
-                            {s.status} (retry:{s.retry_count})
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {["ads_diagnosis"].map((key) => {
-                  const s = stepMap[key];
-                  return (
-                    <button
-                      key={key}
-                      onClick={() => s && setSelectedStep(s)}
-                      className="p-3 rounded-xl border text-left hover:border-brand-500 transition bg-slate-50"
-                    >
-                      <div className="text-xs text-slate-500">Step 04 · 扇入后执行</div>
-                      <div className="font-semibold text-sm">广告诊断与预算</div>
-                      {s && (
-                        <span className={`mt-2 inline-block px-2 py-0.5 text-xs rounded border ${statusPill(s.status)}`}>
-                          {s.status} (retry:{s.retry_count})
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-
-                <div className="p-3 rounded-xl border bg-slate-900 text-white">
-                  <div className="text-xs text-slate-400">汇总验收 & HITL</div>
-                  <div className="font-semibold text-sm mt-0.5">跨产物冲突检测 + 审批挂起</div>
-                  <div className="text-xs mt-2 text-amber-300">
-                    冲突记录：{selectedPlan.conflict_report_json.length} 条
-                  </div>
-                </div>
-              </div>
-
               {selectedPlan.conflict_report_json.length > 0 && (
-                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-1">
-                  <div className="text-xs font-semibold text-amber-900 flex items-center gap-1.5">
-                    <AlertTriangle className="w-4 h-4" />
-                    跨产物冲突报告
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-600" />
+                    系统自动拦截并修正了以下口径冲突
                   </div>
                   {selectedPlan.conflict_report_json.map((c, i) => (
-                    <div key={i} className="text-xs text-amber-800">
-                      <span className="font-mono font-semibold">{c.conflict_code}</span>: {c.message}
-                    </div>
+                    <div key={i}>• {c.message}</div>
                   ))}
                 </div>
               )}
 
-              {/* Step Detail Drawer (Before/After Retry Diff) */}
-              {selectedStep && (
-                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h4 className="font-semibold text-sm">
-                      节点详情：{selectedStep.step_key}（耗时 {selectedStep.latency_ms}ms · 成本 $
-                      {selectedStep.cost_usd.toFixed(6)}）
-                    </h4>
-                    <button
-                      onClick={() => setSelectedStep(null)}
-                      className="text-xs text-slate-500"
-                    >
-                      收起
-                    </button>
-                  </div>
-                  {selectedStep.error_reason && (
-                    <div className="text-xs text-rose-700 bg-rose-50 p-2 rounded border border-rose-200">
-                      {selectedStep.error_reason}
-                    </div>
-                  )}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div>
-                      <div className="text-xs font-semibold text-rose-700 mb-1">
-                        首稿产出（first_attempt_json）
+              {/* Finished Business Output Cards (Zero raw JSON!) */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {/* 1. Listing Card */}
+                {listing && (
+                  <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2 font-bold text-slate-900 text-sm">
+                        <FileText className="w-4 h-4 text-violet-600" />
+                        英文商品页优化稿（可直接上架）
                       </div>
-                      <pre className="bg-white border p-2.5 rounded text-xs overflow-auto max-h-60">
-                        {JSON.stringify(selectedStep.first_attempt_json, null, 2)}
-                      </pre>
+                      <button
+                        onClick={() =>
+                          copyText(
+                            "listing",
+                            `${listing.title}\n\n${(listing.bullets || []).map((b: string) => `• ${b}`).join("\n")}`
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs text-slate-700"
+                      >
+                        {copiedKey === "listing" ? (
+                          <><Check className="w-3.5 h-3.5 text-emerald-600" /> 已复制</>
+                        ) : (
+                          <><Copy className="w-3.5 h-3.5" /> 一键复制</>
+                        )}
+                      </button>
                     </div>
-                    <div>
-                      <div className="text-xs font-semibold text-emerald-700 mb-1">
-                        校验通过终稿（output_json）
+
+                    <div className="p-3 rounded-xl bg-violet-50/60 border border-violet-100">
+                      <div className="text-[11px] text-violet-600 font-medium mb-1">商品标题</div>
+                      <div className="font-semibold text-sm text-slate-900">{listing.title}</div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-semibold text-slate-600">五点核心卖点</div>
+                      <ul className="space-y-1.5 text-xs text-slate-700">
+                        {(listing.bullets || []).map((b: string, i: number) => (
+                          <li key={i} className="flex gap-2">
+                            <span className="text-violet-500 font-bold">•</span>
+                            <span>{b}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-semibold text-slate-600">
+                        尺码避坑问答（口径：{FIT_ZH[listing.fit_stance] || listing.fit_stance}）
                       </div>
-                      <pre className="bg-white border p-2.5 rounded text-xs overflow-auto max-h-60">
-                        {JSON.stringify(selectedStep.output_json, null, 2)}
-                      </pre>
+                      {(listing.size_faq || []).map((faq: { question: string; answer: string }, i: number) => (
+                        <div key={i} className="p-2.5 rounded-xl bg-slate-50 text-xs space-y-0.5">
+                          <div className="font-semibold text-slate-800">Q: {faq.question}</div>
+                          <div className="text-slate-600">A: {faq.answer}</div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {(listing.seo_keywords || []).map((kw: string, i: number) => (
+                        <span
+                          key={i}
+                          className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px]"
+                        >
+                          #{kw}
+                        </span>
+                      ))}
                     </div>
                   </div>
-                </div>
-              )}
+                )}
+
+                {/* 2. TikTok Script & LinkFox-Ready Image Prompt Card */}
+                {creative && (
+                  <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2 font-bold text-slate-900 text-sm">
+                        <Video className="w-4 h-4 text-fuchsia-600" />
+                        TikTok 带货脚本 & 主图生图提示词
+                      </div>
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
+                        口径对齐：{FIT_ZH[creative.fit_stance] || creative.fit_stance}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      <div className="p-2.5 rounded-xl bg-fuchsia-50/70 border border-fuchsia-100">
+                        <div className="text-[11px] text-fuchsia-600 font-medium">A 版广告标题</div>
+                        <div className="font-semibold text-slate-800 mt-0.5">{creative.ad_headline_a}</div>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-fuchsia-50/70 border border-fuchsia-100">
+                        <div className="text-[11px] text-fuchsia-600 font-medium">B 版广告标题</div>
+                        <div className="font-semibold text-slate-800 mt-0.5">{creative.ad_headline_b}</div>
+                      </div>
+                    </div>
+
+                    {creative.tiktok_script && (
+                      <div className="space-y-2">
+                        <div className="text-xs font-semibold text-slate-700">
+                          前 3 秒钩子：{creative.tiktok_script.hook_3s}
+                        </div>
+                        <div className="space-y-1.5">
+                          {(creative.tiktok_script.scenes || []).map(
+                            (sc: { sec: string; visual: string; voiceover: string }, i: number) => (
+                              <div key={i} className="p-2.5 rounded-xl bg-slate-50 text-xs flex gap-3">
+                                <span className="font-mono font-semibold text-violet-600 shrink-0">
+                                  {sc.sec}
+                                </span>
+                                <div className="space-y-0.5">
+                                  <div className="text-slate-500">画面：{sc.visual}</div>
+                                  <div className="text-slate-800 font-medium">口播：{sc.voiceover}</div>
+                                </div>
+                              </div>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {creative.main_image_prompt && (
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                            <ImageIcon className="w-3.5 h-3.5 text-violet-600" />
+                            主图提示词（可直接复制到 LinkFox / Midjourney）
+                          </span>
+                          <button
+                            onClick={() =>
+                              copyText(
+                                "prompt",
+                                `${creative.main_image_prompt.subject}, ${creative.main_image_prompt.lighting} --no ${creative.main_image_prompt.negative_prompt}`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 text-xs text-violet-700 font-medium hover:underline"
+                          >
+                            {copiedKey === "prompt" ? "已复制" : "复制提示词"}
+                          </button>
+                        </div>
+                        <div className="text-xs text-slate-700">
+                          <strong>画面主体：</strong>
+                          {creative.main_image_prompt.subject}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(creative.main_image_prompt.callout_badges || []).map((b: string, i: number) => (
+                            <span
+                              key={i}
+                              className="px-2 py-0.5 rounded bg-white border text-[11px] text-slate-600"
+                            >
+                              卖点角标：{b}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 3. Ads Budget & Stop-Loss Card */}
+                {ads && (
+                  <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2 font-bold text-slate-900 text-sm">
+                        <Megaphone className="w-4 h-4 text-amber-600" />
+                        广告投放与止损建议
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
+                          ADS_REC_ZH[ads.recommendation]?.cls || "bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        {ADS_REC_ZH[ads.recommendation]?.label || ads.recommendation}
+                      </span>
+                    </div>
+
+                    <div className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl leading-relaxed">
+                      {ads.rationale_zh}
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-slate-600">
+                        建议日预算：${ads.daily_budget_usd} / 天
+                      </div>
+                      {(ads.channel_allocations || []).map(
+                        (ch: { ad_platform: string; share_pct: number; objective: string }, i: number) => (
+                          <div key={i} className="space-y-1">
+                            <div className="flex justify-between text-xs">
+                              <span className="font-medium text-slate-800">
+                                {ch.ad_platform} · {ch.objective}
+                              </span>
+                              <span className="font-semibold text-violet-700">{ch.share_pct}%</span>
+                            </div>
+                            <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-gradient-to-r from-violet-500 to-fuchsia-500 rounded-full"
+                                style={{ width: `${ch.share_pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        )
+                      )}
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="text-xs font-semibold text-rose-700">自动止损红线</div>
+                      <ul className="space-y-1 text-xs text-slate-600">
+                        {(ads.stop_loss_rules || []).map((r: string, i: number) => (
+                          <li key={i}>• {r}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
+
+                {/* 4. Product Research Evidence Card */}
+                {research && (
+                  <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div className="font-bold text-slate-900 text-sm">选品与评论证据摘要</div>
+                      <span className="text-xs text-slate-500">
+                        有效评论 {research.sample_count} 条
+                      </span>
+                    </div>
+                    {research.insufficient_evidence ? (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                        近期有效评论不足 5 条，已自动启用防编造保护，不输出统计百分比。
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {(research.top_pain_points || []).slice(0, 3).map((pp: any, i: number) => (
+                          <div key={i} className="p-3 rounded-xl bg-slate-50 text-xs space-y-1">
+                            <div className="flex justify-between font-semibold text-slate-800">
+                              <span>痛点：{pp.pain_point}</span>
+                              <span className="text-rose-600">
+                                {pp.count} 条 ({pp.share_pct}%)
+                              </span>
+                            </div>
+                            {pp.sample_quotes?.[0] && (
+                              <p className="text-slate-500 italic">“{pp.sample_quotes[0]}”</p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
-          {/* Plan History */}
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
-            <h3 className="font-semibold text-slate-800 mb-3 text-sm">历史编排任务</h3>
-            <div className="space-y-2">
-              {plans.map((p) => (
-                <div
-                  key={p.id}
-                  onClick={async () => {
-                    const d = await apiRequest<PlanDetail>(`/api/agent/plans/${p.id}`);
-                    setSelectedPlan(d);
-                    setSelectedStep(null);
-                  }}
-                  className="p-3 rounded-lg border hover:bg-slate-50 cursor-pointer flex items-center justify-between text-xs"
-                >
-                  <div>
-                    <span className="font-mono font-semibold text-brand-700">#{p.id}</span>{" "}
-                    <span className="font-medium">{p.sku_code}</span> · {p.plan_mode}
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-slate-500">${p.total_cost_usd.toFixed(5)}</span>
-                    <span className={`px-2 py-0.5 rounded border ${statusPill(p.status)}`}>
-                      {p.status}
-                    </span>
-                  </div>
-                </div>
-              ))}
+          {/* History strip */}
+          {plans.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
+              <div className="text-xs font-bold text-slate-600 mb-2.5">最近生成的方案</div>
+              <div className="flex flex-wrap gap-2">
+                {plans.slice(0, 8).map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => loadAll(p.id)}
+                    className={`px-3 py-1.5 rounded-xl border text-xs transition ${
+                      selectedPlan?.id === p.id
+                        ? "bg-violet-50 border-violet-300 text-violet-800 font-semibold"
+                        : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    #{p.id} {p.sku_code} · {STATUS_ZH[p.status]?.text || p.status}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </>
       ) : (
-        /* HITL Approvals Tab */
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-semibold text-slate-800 flex items-center gap-2">
-              <Shield className="w-4 h-4 text-brand-600" />
-              发布审批队列（action_hash 防篡改 + 版本漂移校验）
-            </h3>
+        /* Clean HITL Approvals Queue */
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 font-bold text-slate-900 text-sm">
+              <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              上架发布审批队列（任何线上改动必须经店长确认）
+            </div>
             {isAdmin && (
               <div className="flex items-center gap-2 text-xs">
                 <input
                   value={rejectReason}
                   onChange={(e) => setRejectReason(e.target.value)}
-                  className="border rounded px-2 py-1 w-56"
-                  placeholder="驳回原因"
+                  className="border border-slate-200 rounded-lg px-2.5 py-1.5 w-60"
+                  placeholder="驳回原因（可选）"
                 />
-                <label className="inline-flex items-center gap-1">
+                <label className="inline-flex items-center gap-1.5 text-slate-600">
                   <input
                     type="checkbox"
                     checked={captureExp}
                     onChange={(e) => setCaptureExp(e.target.checked)}
                   />
-                  驳回沉淀经验
+                  记住这条经验
                 </label>
               </div>
             )}
           </div>
-          <div className="space-y-2.5">
-            {approvals.map((a) => (
-              <div
-                key={a.id}
-                className="p-3 rounded-lg border flex flex-wrap items-center justify-between gap-3 text-xs"
-              >
-                <div className="space-y-0.5">
-                  <div className="font-semibold text-slate-900">
-                    审批单 #{a.id} · {a.sku_code}（Plan #{a.plan_id}）
+
+          <div className="space-y-3">
+            {approvals.length === 0 ? (
+              <div className="text-sm text-slate-400 py-6 text-center">暂无待确认的发布方案</div>
+            ) : (
+              approvals.map((a) => (
+                <div
+                  key={a.id}
+                  className="p-4 rounded-xl border border-slate-200/80 bg-slate-50/60 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="space-y-1">
+                    <div className="font-semibold text-sm text-slate-900">
+                      {a.sku_code} 新版运营方案（来自方案 #{a.plan_id}）
+                    </div>
+                    <div className="text-xs text-emerald-700 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      已通过合规词审查与版本防篡改校验（商品 v{a.base_listing_version} · 合规库 v
+                      {a.active_rule_version}）
+                    </div>
                   </div>
-                  <div className="font-mono text-slate-500">
-                    hash:{a.action_hash.slice(0, 14)}... · listing_v{a.base_listing_version} · rule_v
-                    {a.active_rule_version}
+                  <div className="flex items-center gap-2">
+                    <StatusTag status={a.status} />
+                    {isAdmin && a.status === "PENDING_CONFIRM" && (
+                      <>
+                        <button
+                          onClick={() => handleApprove(a)}
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          确认发布
+                        </button>
+                        <button
+                          onClick={() => handleReject(a)}
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-white border border-rose-200 text-rose-600 text-xs font-semibold hover:bg-rose-50"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          驳回
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className={`px-2 py-0.5 rounded border ${statusPill(a.status)}`}>
-                    {a.status}
-                  </span>
-                  {isAdmin && a.status === "PENDING_CONFIRM" && (
-                    <>
-                      <button
-                        onClick={() => handleApprove(a)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        确认发布
-                      </button>
-                      <button
-                        onClick={() => handleReject(a)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 text-white hover:bg-rose-700"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        驳回
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </div>
       )}

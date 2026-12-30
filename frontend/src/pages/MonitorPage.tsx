@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Activity, ArrowUpRight, BellRing, Flame, Users } from "lucide-react";
+import { ArrowUpRight, BellRing, Flame, ShieldCheck, Users } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -17,22 +17,18 @@ interface OverviewResp {
     total_plans: number;
     pending_approvals: number;
     open_patrol_alerts: number;
-    total_agent_runs: number;
     total_cost_usd: number;
     avg_latency_ms: number;
   };
-  cost_by_scope: Array<{ scope: string; runs: number; cost_usd: number; avg_latency_ms: number }>;
 }
 
 interface EvalReport {
-  run_at: string;
   total_cases: number;
   baseline: {
     schema_pass_rate_pct: number;
     compliance_block_leak_rate_pct: number;
     evidence_accuracy_pct: number;
     conflict_detection_rate_pct: number;
-    avg_cost_usd: number;
   };
   harness: {
     schema_pass_rate_pct: number;
@@ -47,16 +43,12 @@ interface AlertRow {
   id: number;
   sku_code: string;
   alert_type: string;
-  trigger_key: string;
   status: string;
-  created_at: string;
 }
 
 interface ExpRow {
   id: number;
   title: string;
-  category: string;
-  target_bucket: string;
   status: string;
   proposed_rule_or_note: string;
 }
@@ -68,6 +60,13 @@ interface UserRow {
   allowed_store_ids: number[];
   is_active: boolean;
 }
+
+const ALERT_ZH: Record<string, string> = {
+  bad_review_spike: "近 7 天差评率飙升",
+  pain_point_spike: "单一痛点集中爆发",
+  low_roas: "广告持续低回报预警",
+  stockout_risk: "核心尺码缺货风险",
+};
 
 export default function MonitorPage({ user }: { user: AuthUser }) {
   const isAdmin = user.role === "admin";
@@ -97,7 +96,7 @@ export default function MonitorPage({ user }: { user: AuthUser }) {
         setUsers(uRes.items);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "加载监控数据失败");
+      setError(e instanceof Error ? e.message : "加载巡检数据失败");
     }
   };
 
@@ -107,7 +106,7 @@ export default function MonitorPage({ user }: { user: AuthUser }) {
 
   const triggerSpike = async () => {
     try {
-      setMsg("正在注入 6 条模拟 roll down 差评并执行巡检...");
+      setMsg("正在演练差评突增并执行全店自动巡检...");
       const res = await apiRequest<{
         injected_reviews: number;
         patrol: { alerts_created_count: number; cooldown_skipped_count: number };
@@ -116,11 +115,11 @@ export default function MonitorPage({ user }: { user: AuthUser }) {
         body: JSON.stringify({ sku_code: "SW-SHAPE-001", trigger_partial_agent: false }),
       });
       setMsg(
-        `已注入 ${res.injected_reviews} 条模拟差评：新建告警 ${res.patrol.alerts_created_count} 条，冷却跳过 ${res.patrol.cooldown_skipped_count} 条`
+        `演练完成：注入 ${res.injected_reviews} 条模拟差评，触发新告警 ${res.patrol.alerts_created_count} 条（冷却去重跳过 ${res.patrol.cooldown_skipped_count} 条）`
       );
       await loadAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "模拟突增失败");
+      setError(e instanceof Error ? e.message : "演练触发失败");
       setMsg("");
     }
   };
@@ -131,168 +130,188 @@ export default function MonitorPage({ user }: { user: AuthUser }) {
         method: "POST",
         body: JSON.stringify({}),
       });
-      setMsg(`经验草稿 #${draftId} 已晋升并生效`);
+      setMsg("该条运营复盘经验已正式收录进品牌知识库，后续 AI 将自动遵守。");
       await loadAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "晋升经验失败");
+      setError(e instanceof Error ? e.message : "收录经验失败");
     }
   };
 
-  const evalChartData = evalRep
+  const chartData = evalRep
     ? [
         {
-          metric: "Schema 通过率",
-          Baseline: evalRep.baseline.schema_pass_rate_pct,
-          Harness: evalRep.harness.schema_pass_rate_pct,
+          metric: "输出格式完整率",
+          普通直出: evalRep.baseline.schema_pass_rate_pct,
+          SheFitOps护栏: evalRep.harness.schema_pass_rate_pct,
         },
         {
-          metric: "合规漏检率(越低越好)",
-          Baseline: evalRep.baseline.compliance_block_leak_rate_pct,
-          Harness: evalRep.harness.compliance_block_leak_rate_pct,
+          metric: "违禁词漏检率(越低越好)",
+          普通直出: evalRep.baseline.compliance_block_leak_rate_pct,
+          SheFitOps护栏: evalRep.harness.compliance_block_leak_rate_pct,
         },
         {
-          metric: "证据引用准确率",
-          Baseline: evalRep.baseline.evidence_accuracy_pct,
-          Harness: evalRep.harness.evidence_accuracy_pct,
+          metric: "数据引用准确率",
+          普通直出: evalRep.baseline.evidence_accuracy_pct,
+          SheFitOps护栏: evalRep.harness.evidence_accuracy_pct,
         },
         {
-          metric: "冲突检出率",
-          Baseline: evalRep.baseline.conflict_detection_rate_pct,
-          Harness: evalRep.harness.conflict_detection_rate_pct,
+          metric: "跨模块冲突检出率",
+          普通直出: evalRep.baseline.conflict_detection_rate_pct,
+          SheFitOps护栏: evalRep.harness.conflict_detection_rate_pct,
         },
       ]
     : [];
 
   return (
-    <div className="space-y-6">
+    <div className="max-w-6xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">监控、Golden Set 评测与权限审计</h2>
+          <h1 className="text-2xl font-bold text-slate-900">自动巡检与效果复盘</h1>
           <p className="text-sm text-slate-500">
-            运行成本/延迟监控、APScheduler 自动巡检、Baseline vs Harness 回归评测与经验晋升池
+            全天候监控差评与广告异常，直观查看 AI 合规拦截效果并把人工审核经验沉淀回知识库
           </p>
         </div>
         {isAdmin && (
           <button
             onClick={triggerSpike}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 text-white text-sm font-medium hover:bg-rose-700"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 shadow-sm"
           >
             <Flame className="w-4 h-4" />
-            模拟差评突增并立即巡检
+            模拟差评突增并巡检
           </button>
         )}
       </div>
 
       {error && (
-        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm">
           {error}
         </div>
       )}
       {msg && (
-        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">
           {msg}
         </div>
       )}
 
-      {/* KPI Cards */}
       {overview && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div className="bg-white p-4 rounded-xl border shadow-sm">
-            <div className="text-xs text-slate-500">编排任务总数</div>
-            <div className="text-2xl font-bold mt-1">{overview.kpis.total_plans}</div>
+          <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+            <div className="text-xs text-slate-500">已生成运营方案</div>
+            <div className="text-2xl font-bold text-slate-900 mt-1">{overview.kpis.total_plans}</div>
           </div>
-          <div className="bg-white p-4 rounded-xl border shadow-sm">
-            <div className="text-xs text-slate-500">待审批发布单</div>
-            <div className="text-2xl font-bold mt-1 text-blue-600">
+          <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+            <div className="text-xs text-slate-500">待店长确认方案</div>
+            <div className="text-2xl font-bold text-violet-600 mt-1">
               {overview.kpis.pending_approvals}
             </div>
           </div>
-          <div className="bg-white p-4 rounded-xl border shadow-sm">
-            <div className="text-xs text-slate-500">累计 LLM 成本 (USD)</div>
-            <div className="text-2xl font-bold mt-1 text-emerald-700">
+          <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+            <div className="text-xs text-slate-500">累计 AI 算力花费</div>
+            <div className="text-2xl font-bold text-emerald-700 mt-1">
               ${overview.kpis.total_cost_usd.toFixed(4)}
             </div>
           </div>
-          <div className="bg-white p-4 rounded-xl border shadow-sm">
-            <div className="text-xs text-slate-500">平均节点耗时</div>
-            <div className="text-2xl font-bold mt-1">{overview.kpis.avg_latency_ms} ms</div>
+          <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+            <div className="text-xs text-slate-500">单步平均生成耗时</div>
+            <div className="text-2xl font-bold text-slate-900 mt-1">
+              {(overview.kpis.avg_latency_ms / 1000).toFixed(1)} 秒
+            </div>
           </div>
         </div>
       )}
 
-      {/* Baseline vs Harness Golden Set Chart */}
-      <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="font-semibold text-slate-800 flex items-center gap-2">
-            <Activity className="w-4 h-4 text-brand-600" />
-            Golden Set 离线评测对比（{evalRep?.total_cases ?? 0} 条用例：Baseline vs Harness）
-          </h3>
-          <span className="text-xs text-slate-500">
-            单次估算成本：${evalRep?.harness.avg_cost_usd ?? 0}
+      {/* Guardrail Effectiveness Chart */}
+      <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-violet-600" />
+            AI 合规与防错效果实测对比（{evalRep?.total_cases ?? 0} 项女装实战场景）
+          </div>
+          <span className="text-xs text-slate-400">
+            单次平均成本约 ${evalRep?.harness.avg_cost_usd ?? 0}
           </span>
         </div>
         <div className="h-64 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={evalChartData}>
-              <CartesianGrid strokeDasharray="3 3" />
+            <BarChart data={chartData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
               <XAxis dataKey="metric" tick={{ fontSize: 12 }} />
               <YAxis domain={[0, 100]} unit="%" />
               <Tooltip />
               <Legend />
-              <Bar dataKey="Baseline" fill="#94a3b8" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="Harness" fill="#db2777" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="普通直出" fill="#cbd5e1" radius={[6, 6, 0, 0]} />
+              <Bar dataKey="SheFitOps护栏" fill="#7c3aed" radius={[6, 6, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
       </div>
 
-      {/* Patrol Alerts & Experience Promotion Pool */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-          <h3 className="font-semibold text-slate-800 mb-3 flex items-center gap-2">
-            <BellRing className="w-4 h-4 text-rose-600" />
-            巡检告警记录（含 24h 冷却去重）
-          </h3>
+      {/* Patrol Alerts + Experience Promotion */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm space-y-3">
+          <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
+            <BellRing className="w-4 h-4 text-rose-500" />
+            全店异常巡检记录（24 小时内同问题自动防重复打扰）
+          </div>
           <div className="max-h-56 overflow-y-auto space-y-2 text-xs">
             {alerts.length === 0 ? (
-              <div className="text-slate-400">暂无巡检告警，可点击右上角按钮模拟触发</div>
+              <div className="text-slate-400 py-4 text-center">当前全店表现稳定，暂无异常告警</div>
             ) : (
               alerts.map((a) => (
-                <div key={a.id} className="p-2.5 rounded border bg-slate-50 flex justify-between">
+                <div
+                  key={a.id}
+                  className="p-3 rounded-xl bg-slate-50 flex items-center justify-between"
+                >
                   <div>
-                    <span className="font-mono font-semibold">{a.sku_code}</span> · {a.alert_type}
+                    <span className="font-semibold text-slate-900">{a.sku_code}</span> ·{" "}
+                    <span className="text-slate-600">{ALERT_ZH[a.alert_type] || a.alert_type}</span>
                   </div>
-                  <span className="font-mono text-slate-600">{a.status}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                      a.status === "COOLDOWN_SKIPPED"
+                        ? "bg-slate-200 text-slate-600"
+                        : "bg-rose-100 text-rose-700"
+                    }`}
+                  >
+                    {a.status === "COOLDOWN_SKIPPED" ? "冷却期内已去重" : "待跟进"}
+                  </span>
                 </div>
               ))
             )}
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-          <h3 className="font-semibold text-slate-800 mb-3 flex items-center gap-2">
+        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm space-y-3">
+          <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
             <ArrowUpRight className="w-4 h-4 text-emerald-600" />
-            经验复盘暂存晋升池（experience_drafts）
-          </h3>
+            运营复盘经验池（审核驳回意见可一键沉淀）
+          </div>
           <div className="max-h-56 overflow-y-auto space-y-2 text-xs">
             {experiences.length === 0 ? (
-              <div className="text-slate-400">暂无经验草稿，在审批页驳回并勾选沉淀经验即可生成</div>
+              <div className="text-slate-400 py-4 text-center">
+                暂无经验草稿，在审批页驳回方案并勾选「记住这条经验」即可沉淀
+              </div>
             ) : (
               experiences.map((exp) => (
-                <div key={exp.id} className="p-2.5 rounded border bg-slate-50 flex items-center justify-between gap-2">
+                <div
+                  key={exp.id}
+                  className="p-3 rounded-xl bg-slate-50 flex items-center justify-between gap-2"
+                >
                   <div>
                     <div className="font-semibold text-slate-800">{exp.title}</div>
-                    <div className="text-slate-500">{exp.proposed_rule_or_note}</div>
+                    <div className="text-slate-500 mt-0.5">{exp.proposed_rule_or_note}</div>
                   </div>
                   {isAdmin && exp.status === "DRAFT" ? (
                     <button
                       onClick={() => promoteExp(exp.id)}
-                      className="px-2.5 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 shrink-0"
+                      className="px-3 py-1 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 shrink-0"
                     >
-                      晋升生效
+                      收录生效
                     </button>
                   ) : (
-                    <span className="font-mono text-slate-500">{exp.status}</span>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-medium shrink-0">
+                      已收录
+                    </span>
                   )}
                 </div>
               ))
@@ -301,33 +320,27 @@ export default function MonitorPage({ user }: { user: AuthUser }) {
         </div>
       </div>
 
-      {/* RBAC Users Table (Admin only) */}
       {isAdmin && (
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-          <h3 className="font-semibold text-slate-800 mb-3 flex items-center gap-2">
-            <Users className="w-4 h-4 text-slate-700" />
-            账号、RBAC 角色与店铺范围（allowed_store_ids）
-          </h3>
-          <table className="w-full text-xs text-left">
-            <thead className="bg-slate-50 text-slate-600">
-              <tr>
-                <th className="px-3 py-2">用户名</th>
-                <th className="px-3 py-2">角色</th>
-                <th className="px-3 py-2">授权店铺 IDs</th>
-                <th className="px-3 py-2">状态</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {users.map((u) => (
-                <tr key={u.id}>
-                  <td className="px-3 py-2 font-medium">{u.username}</td>
-                  <td className="px-3 py-2 font-mono">{u.role}</td>
-                  <td className="px-3 py-2 font-mono">{JSON.stringify(u.allowed_store_ids)}</td>
-                  <td className="px-3 py-2">{u.is_active ? "启用" : "停用"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm space-y-3">
+          <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
+            <Users className="w-4 h-4 text-slate-600" />
+            团队成员与店铺权限
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            {users.map((u) => (
+              <div key={u.id} className="p-3 rounded-xl bg-slate-50 flex items-center justify-between">
+                <div>
+                  <span className="font-semibold text-slate-900">{u.username}</span>
+                  <span className="ml-2 text-slate-500">
+                    {u.role === "admin" ? "店长（全店管理 + 审批发布）" : "运营（仅欧美独立站）"}
+                  </span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
+                  {u.is_active ? "正常" : "已停用"}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

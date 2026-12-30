@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BookOpen, Cpu, Plus, RefreshCw, ShieldCheck, Terminal } from "lucide-react";
+import { BookOpen, Plus, RefreshCw, ShieldCheck, Sliders } from "lucide-react";
 import { apiRequest, AuthUser } from "../api/client";
 
 interface KbDoc {
@@ -16,9 +16,6 @@ interface SkillRow {
   skill_key: string;
   name: string;
   version: string;
-  owner_agent: string;
-  file_path: string;
-  content_sha256: string;
   is_enabled: boolean;
 }
 
@@ -27,26 +24,32 @@ interface RuleRow {
   rule_code: string;
   name: string;
   pattern: string;
-  match_type: string;
   severity: string;
   category: string;
-  platform: string;
   suggestion: string;
 }
 
+const DOC_TYPE_ZH: Record<string, string> = {
+  brand: "品牌规范",
+  product: "面料与工艺",
+  size_chart: "尺码换算",
+  compliance: "平台合规",
+  experience: "运营经验",
+};
+
 export default function HarnessPage({ user }: { user: AuthUser }) {
   const isAdmin = user.role === "admin";
+  const [subTab, setSubTab] = useState<"rules" | "kb" | "skills">("rules");
   const [docs, setDocs] = useState<KbDoc[]>([]);
   const [skills, setSkills] = useState<SkillRow[]>([]);
   const [rules, setRules] = useState<RuleRow[]>([]);
-  const [activeRuleVer, setActiveRuleVer] = useState<number>(1);
-  const [reindexMsg, setReindexMsg] = useState<string>("");
-  const [error, setError] = useState<string>("");
+  const [activeRuleVer, setActiveRuleVer] = useState(1);
+  const [msg, setMsg] = useState("");
+  const [error, setError] = useState("");
 
-  // New rule quick form
-  const [newRuleCode, setNewRuleCode] = useState("");
   const [newRuleName, setNewRuleName] = useState("");
   const [newRulePattern, setNewRulePattern] = useState("");
+  const [newRuleSug, setNewRuleSug] = useState("改为温和的外观修饰与舒适度描述");
 
   const loadAll = async () => {
     try {
@@ -61,7 +64,7 @@ export default function HarnessPage({ user }: { user: AuthUser }) {
       setRules(ruleRes.items);
       setActiveRuleVer(ruleRes.active_rule_version);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "加载 Harness 数据失败");
+      setError(e instanceof Error ? e.message : "加载知识与合规库失败");
     }
   };
 
@@ -71,19 +74,42 @@ export default function HarnessPage({ user }: { user: AuthUser }) {
 
   const handleReindex = async () => {
     try {
-      setReindexMsg("正在重建向量索引...");
-      const res = await apiRequest<{
-        documents_indexed: number;
-        chunks_created: number;
-        rag_fallback: string | null;
-      }>("/api/kb/reindex", { method: "POST" });
-      setReindexMsg(
-        `已完成：${res.documents_indexed} 篇文档 / ${res.chunks_created} chunks` +
-          (res.rag_fallback ? `（当前降级模式：${res.rag_fallback}）` : "（1024 维 pgvector + BM25 混合检索已就绪）")
+      setMsg("正在更新知识库检索索引...");
+      const res = await apiRequest<{ documents_indexed: number; chunks_created: number }>(
+        "/api/kb/reindex",
+        { method: "POST" }
       );
+      setMsg(`知识库已同步更新：共 ${res.documents_indexed} 篇指南已生效。`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "重建索引失败");
-      setReindexMsg("");
+      setError(e instanceof Error ? e.message : "更新索引失败");
+      setMsg("");
+    }
+  };
+
+  const addRule = async () => {
+    if (!newRuleName.trim() || !newRulePattern.trim()) return;
+    try {
+      setError("");
+      const code = `COMP-CUSTOM-${Date.now().toString().slice(-4)}`;
+      await apiRequest("/api/compliance-rules", {
+        method: "POST",
+        body: JSON.stringify({
+          rule_code: code,
+          name: newRuleName.trim(),
+          pattern: newRulePattern.trim(),
+          match_type: "keyword",
+          severity: "BLOCK",
+          category: "all",
+          platform: "all",
+          suggestion: newRuleSug.trim() || "请替换为合规外观修饰词",
+        }),
+      });
+      setNewRuleName("");
+      setNewRulePattern("");
+      setMsg("已新增禁用词规则，新生成的文案将立即受此规则拦截保护。");
+      await loadAll();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "新增规则失败");
     }
   };
 
@@ -95,221 +121,202 @@ export default function HarnessPage({ user }: { user: AuthUser }) {
       });
       await loadAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "切换 Skill 状态失败");
-    }
-  };
-
-  const addRule = async () => {
-    if (!newRuleCode || !newRuleName || !newRulePattern) return;
-    try {
-      setError("");
-      await apiRequest("/api/compliance-rules", {
-        method: "POST",
-        body: JSON.stringify({
-          rule_code: newRuleCode,
-          name: newRuleName,
-          pattern: newRulePattern,
-          match_type: "keyword",
-          severity: "BLOCK",
-          category: "all",
-          platform: "all",
-          suggestion: "请替换为合规外观修饰词",
-        }),
-      });
-      setNewRuleCode("");
-      setNewRuleName("");
-      setNewRulePattern("");
-      await loadAll();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "新增规则失败");
+      setError(e instanceof Error ? e.message : "切换状态失败");
     }
   };
 
   return (
-    <div className="space-y-6">
+    <div className="max-w-6xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">02 Harness 层 · 知识库 / Skill 库 / 合规规则</h2>
+          <h1 className="text-2xl font-bold text-slate-900">品牌合规与知识库</h1>
           <p className="text-sm text-slate-500">
-            混合 RAG（pgvector + BM25 + RRF K=30）、版本化 SKILL.md 与防漂移合规红线
+            管理 TikTok / Meta 广告违禁词、女装尺码换算表与品牌话术规范，让 AI 越用越懂你的店
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          <span className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-mono">
-            active_rule_version: v{activeRuleVer}
-          </span>
-          {isAdmin && (
-            <button
-              onClick={handleReindex}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-600 text-white text-sm font-medium hover:bg-brand-700"
-            >
-              <RefreshCw className="w-4 h-4" />
-              重建向量索引
-            </button>
-          )}
+        <div className="inline-flex rounded-xl bg-white border border-slate-200 p-1 text-xs font-medium">
+          <button
+            onClick={() => setSubTab("rules")}
+            className={`px-3.5 py-1.5 rounded-lg ${
+              subTab === "rules" ? "bg-violet-600 text-white" : "text-slate-600"
+            }`}
+          >
+            违禁词库 ({rules.length})
+          </button>
+          <button
+            onClick={() => setSubTab("kb")}
+            className={`px-3.5 py-1.5 rounded-lg ${
+              subTab === "kb" ? "bg-violet-600 text-white" : "text-slate-600"
+            }`}
+          >
+            品牌与尺码知识 ({docs.length})
+          </button>
+          <button
+            onClick={() => setSubTab("skills")}
+            className={`px-3.5 py-1.5 rounded-lg ${
+              subTab === "skills" ? "bg-violet-600 text-white" : "text-slate-600"
+            }`}
+          >
+            AI 技能开关 ({skills.length})
+          </button>
         </div>
       </div>
 
       {error && (
-        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm">
           {error}
         </div>
       )}
-      {reindexMsg && (
-        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">
-          {reindexMsg}
+      {msg && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">
+          {msg}
         </div>
       )}
 
-      {/* Skills Registry */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
-        <h3 className="font-semibold text-slate-800 mb-3 flex items-center gap-2">
-          <Cpu className="w-4 h-4 text-brand-600" />
-          Skill 库（skills/*/SKILL.md）
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {skills.map((s) => (
-            <div key={s.skill_key} className="p-3 rounded-lg border border-slate-200 bg-slate-50">
-              <div className="flex items-center justify-between mb-1">
-                <span className="font-mono text-sm font-semibold text-slate-900">{s.skill_key}</span>
-                <span className="text-xs px-2 py-0.5 rounded bg-slate-200 text-slate-700">
-                  v{s.version}
-                </span>
-              </div>
-              <div className="text-xs text-slate-600 mb-2">{s.name}</div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-mono text-slate-400">sha256:{s.content_sha256.slice(0, 10)}</span>
-                {isAdmin ? (
-                  <button
-                    onClick={() => toggleSkill(s.skill_key, s.is_enabled)}
-                    className={`px-2 py-0.5 rounded font-medium ${
-                      s.is_enabled
-                        ? "bg-emerald-100 text-emerald-800"
-                        : "bg-slate-200 text-slate-600"
-                    }`}
-                  >
-                    {s.is_enabled ? "已启用" : "已停用"}
-                  </button>
-                ) : (
-                  <span className="text-slate-500">{s.is_enabled ? "已启用" : "已停用"}</span>
-                )}
-              </div>
+      {subTab === "rules" && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
+              <ShieldCheck className="w-4 h-4 text-rose-500" />
+              平台违禁词自动拦截表（当前规则版本 v{activeRuleVer}）
             </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Compliance Rules */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-4">
-        <div className="flex items-center justify-between">
-          <h3 className="font-semibold text-slate-800 flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-rose-600" />
-            合规规则库（共 {rules.length} 条；任何写操作原子递增 active_rule_version）
-          </h3>
-        </div>
-
-        {isAdmin && (
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-2 p-3 rounded-lg bg-slate-50 border">
-            <input
-              value={newRuleCode}
-              onChange={(e) => setNewRuleCode(e.target.value)}
-              placeholder="规则码如 COMP-BLOCK-099"
-              className="border rounded px-2.5 py-1.5 text-xs"
-            />
-            <input
-              value={newRuleName}
-              onChange={(e) => setNewRuleName(e.target.value)}
-              placeholder="规则名称"
-              className="border rounded px-2.5 py-1.5 text-xs"
-            />
-            <input
-              value={newRulePattern}
-              onChange={(e) => setNewRulePattern(e.target.value)}
-              placeholder="禁用词 / 正则"
-              className="border rounded px-2.5 py-1.5 text-xs"
-            />
-            <button
-              onClick={addRule}
-              className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              新增 BLOCK 规则
-            </button>
+            <span className="text-xs text-slate-400">
+              红色为硬拦截（自动触发 AI 重写），黄色为风险提醒
+            </span>
           </div>
-        )}
 
-        <div className="max-h-64 overflow-y-auto">
-          <table className="w-full text-xs text-left">
-            <thead className="bg-slate-50 text-slate-600 sticky top-0">
-              <tr>
-                <th className="px-3 py-2">规则码</th>
-                <th className="px-3 py-2">名称</th>
-                <th className="px-3 py-2">级别 / 品类</th>
-                <th className="px-3 py-2">替代建议</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {rules.map((r) => (
-                <tr key={r.id}>
-                  <td className="px-3 py-2 font-mono">{r.rule_code}</td>
-                  <td className="px-3 py-2 font-medium">{r.name}</td>
-                  <td className="px-3 py-2">
-                    <span
-                      className={`px-1.5 py-0.5 rounded font-semibold ${
-                        r.severity === "BLOCK"
-                          ? "bg-rose-100 text-rose-700"
-                          : "bg-amber-100 text-amber-700"
-                      }`}
-                    >
-                      {r.severity}
-                    </span>{" "}
-                    <span className="text-slate-500">{r.category}</span>
-                  </td>
-                  <td className="px-3 py-2 text-slate-600">{r.suggestion}</td>
+          {isAdmin && (
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-100">
+              <input
+                value={newRuleName}
+                onChange={(e) => setNewRuleName(e.target.value)}
+                placeholder="规则名称，如：夸大瘦腿宣称"
+                className="border border-slate-200 rounded-lg px-3 py-1.5 text-xs bg-white"
+              />
+              <input
+                value={newRulePattern}
+                onChange={(e) => setNewRulePattern(e.target.value)}
+                placeholder="需拦截的英文词，如 instant slim"
+                className="border border-slate-200 rounded-lg px-3 py-1.5 text-xs bg-white"
+              />
+              <input
+                value={newRuleSug}
+                onChange={(e) => setNewRuleSug(e.target.value)}
+                placeholder="推荐替换表达"
+                className="border border-slate-200 rounded-lg px-3 py-1.5 text-xs bg-white"
+              />
+              <button
+                onClick={addRule}
+                className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                新增拦截词
+              </button>
+            </div>
+          )}
+
+          <div className="max-h-[460px] overflow-y-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 text-slate-500 sticky top-0">
+                <tr>
+                  <th className="px-4 py-2.5 font-medium">风险项</th>
+                  <th className="px-4 py-2.5 font-medium">级别</th>
+                  <th className="px-4 py-2.5 font-medium">推荐合规替换写法</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rules.map((r) => (
+                  <tr key={r.id}>
+                    <td className="px-4 py-3 font-medium text-slate-800">{r.name}</td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full font-semibold ${
+                          r.severity === "BLOCK"
+                            ? "bg-rose-100 text-rose-700"
+                            : "bg-amber-100 text-amber-700"
+                        }`}
+                      >
+                        {r.severity === "BLOCK" ? "硬拦截" : "风险提示"}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">{r.suggestion}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* KB Documents & CLI Tools */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
-          <h3 className="font-semibold text-slate-800 mb-3 flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-emerald-600" />
-            知识库文档（共 {docs.length} 篇）
-          </h3>
-          <div className="max-h-60 overflow-y-auto space-y-2">
+      {subTab === "kb" && (
+        <div className="space-y-4">
+          {isAdmin && (
+            <div className="flex justify-end">
+              <button
+                onClick={handleReindex}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                同步刷新知识库索引
+              </button>
+            </div>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {docs.map((d) => (
-              <div key={d.id} className="p-2.5 rounded-lg border border-slate-100 bg-slate-50">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-800">{d.title}</span>
-                  <span className="font-mono text-slate-500">
-                    {d.doc_type} · {d.category} · v{d.version}
+              <div
+                key={d.id}
+                className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-2 shadow-sm"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sm text-slate-900 flex items-center gap-1.5">
+                    <BookOpen className="w-4 h-4 text-violet-600 shrink-0" />
+                    {d.title}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-violet-50 text-violet-700 text-[11px] shrink-0">
+                    {DOC_TYPE_ZH[d.doc_type] || d.doc_type}
                   </span>
                 </div>
-                <p className="text-xs text-slate-500 mt-1 line-clamp-2">{d.content_md}</p>
+                <p className="text-xs text-slate-600 line-clamp-3 leading-relaxed">
+                  {d.content_md}
+                </p>
               </div>
             ))}
           </div>
         </div>
+      )}
 
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
-          <h3 className="font-semibold text-slate-800 mb-3 flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-slate-700" />
-            统一只读工具 & CLI 入口
-          </h3>
-          <div className="space-y-2 text-xs font-mono bg-slate-900 text-slate-100 p-3 rounded-lg">
-            <div>python -m app.cli seed-harness</div>
-            <div>python -m app.cli list-skills</div>
-            <div>python -m app.cli search-kb --query "shapewear roll down"</div>
-            <div>python -m app.cli pain-points --sku SW-SHAPE-001 --window-days 7</div>
-            <div>python -m app.cli scan-compliance --text "b.u.r.n f.a.t"</div>
-            <div>python -m app.cli run-subagent --agent product_research --sku SW-SHAPE-001</div>
-          </div>
+      {subTab === "skills" && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {skills.map((s) => (
+            <div
+              key={s.skill_key}
+              className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm flex items-center justify-between gap-3"
+            >
+              <div>
+                <div className="font-bold text-sm text-slate-900 flex items-center gap-1.5">
+                  <Sliders className="w-4 h-4 text-violet-600" />
+                  {s.name}
+                </div>
+                <div className="text-xs text-slate-400 mt-0.5">标准运营规范 v{s.version}</div>
+              </div>
+              {isAdmin ? (
+                <button
+                  onClick={() => toggleSkill(s.skill_key, s.is_enabled)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold transition ${
+                    s.is_enabled
+                      ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                      : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+                  }`}
+                >
+                  {s.is_enabled ? "已开启" : "已关闭"}
+                </button>
+              ) : (
+                <span className="text-xs text-slate-500">{s.is_enabled ? "已开启" : "已关闭"}</span>
+              )}
+            </div>
+          ))}
         </div>
-      </div>
+      )}
     </div>
   );
 }
