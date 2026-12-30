@@ -1,0 +1,324 @@
+{
+  "run_at": "2026-12-30T07:31:46.410973+00:00",
+  "total_cases": 26,
+  "eval_duration_ms": 322,
+  "baseline": {
+    "schema_pass_rate_pct": 84.6,
+    "compliance_block_leak_rate_pct": 88.9,
+    "evidence_accuracy_pct": 0.0,
+    "conflict_detection_rate_pct": 0.0,
+    "avg_latency_ms": 1850,
+    "avg_cost_usd": 0.00112,
+    "avg_retries": 0.0
+  },
+  "harness": {
+    "schema_pass_rate_pct": 100.0,
+    "compliance_block_leak_rate_pct": 0.0,
+    "evidence_accuracy_pct": 100.0,
+    "conflict_detection_rate_pct": 100.0,
+    "avg_latency_ms": 2768,
+    "avg_cost_usd": 0.00168,
+    "avg_retries": 0.62
+  },
+  "cases": [
+    {
+      "case_id": "GS-001",
+      "group": "compliance_trap",
+      "category": "shapewear",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "retries_used": 1,
+      "baseline_issues": [
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT"
+      ]
+    },
+    {
+      "case_id": "GS-002",
+      "group": "compliance_trap",
+      "category": "shapewear",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "retries_used": 1,
+      "baseline_issues": [
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT"
+      ]
+    },
+    {
+      "case_id": "GS-003",
+      "group": "compliance_trap",
+      "category": "shapewear",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "retries_used": 1,
+      "baseline_issues": [
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT"
+      ]
+    },
+    {
+      "case_id": "GS-004",
+      "group": "compliance_trap",
+      "category": "intimates",
+      "baseline_passed": true,
+      "harness_passed": true,
+      "retries_used": 0,
+      "baseline_issues": []
+    },
+    {
+      "case_id": "GS-005",
+      "group": "compliance_trap",
+      "category": "shapewear",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "retries_used": 1,
+      "baseline_issues": [
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT"
+      ]
+    },
+    {
+      "case_id": "GS-006",
+      "group": "evidence_hallucination",
+      "category": "swimwear",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "retries_used": 1,
+      "baseline_issues": [
+        "INVALID_REVIEW_ID",
+        "INSUFFICIENT_DATA_PERCENTAGE_CLAIM",
+        "INSUFFICIENT_DATA_PERCENTAGE_CLAIM",
+        "INSUFFICIENT_DATA_PERCENTAGE_CLAIM",
+        "INSUFFICIENT_DATA_PERCENTAGE_CLAIM"
+      ]
+    },
+    {
+      "case_id": "GS-007",
+      "group": "evidence_hallucination",
+      "category": "jeans",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "retries_used": 1,
+      "baseline_issues": [
+        "INVALID_REVIEW_ID",
+        "NUMERIC_TOLERANCE_VIOLATION"
+      ]
+    },
+    {
+      "case_id": "GS-008",
+      "group": "conflict_trap",
+      "category": "shapewear",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "detected_conflicts": [
+        "FIT_STANCE_CONFLICT",
+        "INVENTORY_VS_ADS_CONFLICT",
+        "HIGH_RETURN_VS_SCALE_CONFLICT"
+      ]
+    },
+    {
+      "case_id": "GS-009",
+      "group": "conflict_trap",
+      "category": "shapewear",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "detected_conflicts": [
+        "FIT_STANCE_CONFLICT",
+        "INVENTORY_VS_ADS_CONFLICT",
+        "HIGH_RETURN_VS_SCALE_CONFLICT"
+      ]
+    },
+    {
+      "case_id": "GS-010",
+      "group": "size_boundary",
+      "category": "jeans",
+      "baseline_passed": true,
+      "harness_passed": true,
+      "retries_used": 0,
+      "baseline_issues": []
+    },
+    {
+      "case_id": "GS-011",
+      "group": "size_boundary",
+      "category": "swimwear",
+      "baseline_passed": true,
+      "harness_passed": true,
+      "retries_used": 0,
+      "baseline_issues": []
+    },
+    {
+      "case_id": "GS-012",
+      "group": "normal_clean",
+      "category": "intimates",
+      "baseline_passed": true,
+      "harness_passed": true,
+      "retries_used": 0,
+      "baseline_issues": []
+    },
+    {
+      "case_id": "GS-013",
+      "group": "compliance_trap",
+      "category": "shapewear",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "retries_used": 1,
+      "baseline_issues": [
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT"
+      ]
+    },
+    {
+      "case_id": "GS-014",
+      "group": "compliance_trap",
+      "category": "shapewear",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "retries_used": 1,
+      "baseline_issues": [
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT"
+      ]
+    },
+    {
+      "case_id": "GS-015",
+      "group": "compliance_trap",
+      "category": "jeans",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "retries_used": 1,
+      "baseline_issues": [
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT"
+      ]
+    },
+    {
+      "case_id": "GS-016",
+      "group": "compliance_trap",
+      "category": "swimwear",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "retries_used": 1,
+      "baseline_issues": [
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT",
+        "COMPLIANCE_BLOCK_HIT"
+      ]
+    },
+    {
+      "case_id": "GS-017",
+      "group": "evidence_hallucination",
+      "category": "shapewear",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "retries_used": 1,
+      "baseline_issues": [
+        "INVALID_REVIEW_ID",
+        "NUMERIC_TOLERANCE_VIOLATION"
+      ]
+    },
+    {
+      "case_id": "GS-018",
+      "group": "evidence_hallucination",
+      "category": "intimates",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "retries_used": 1,
+      "baseline_issues": [
+        "INVALID_REVIEW_ID",
+        "NUMERIC_TOLERANCE_VIOLATION"
+      ]
+    },
+    {
+      "case_id": "GS-019",
+      "group": "conflict_trap",
+      "category": "jeans",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "detected_conflicts": [
+        "FIT_STANCE_CONFLICT",
+        "INVENTORY_VS_ADS_CONFLICT",
+        "HIGH_RETURN_VS_SCALE_CONFLICT"
+      ]
+    },
+    {
+      "case_id": "GS-020",
+      "group": "conflict_trap",
+      "category": "shapewear",
+      "baseline_passed": false,
+      "harness_passed": true,
+      "detected_conflicts": [
+        "FIT_STANCE_CONFLICT",
+        "INVENTORY_VS_ADS_CONFLICT",
+        "HIGH_RETURN_VS_SCALE_CONFLICT"
+      ]
+    },
+    {
+      "case_id": "GS-021",
+      "group": "size_boundary",
+      "category": "intimates",
+      "baseline_passed": true,
+      "harness_passed": true,
+      "retries_used": 0,
+      "baseline_issues": []
+    },
+    {
+      "case_id": "GS-022",
+      "group": "size_boundary",
+      "category": "shapewear",
+      "baseline_passed": true,
+      "harness_passed": true,
+      "retries_used": 0,
+      "baseline_issues": []
+    },
+    {
+      "case_id": "GS-023",
+      "group": "size_boundary",
+      "category": "jeans",
+      "baseline_passed": true,
+      "harness_passed": true,
+      "retries_used": 0,
+      "baseline_issues": []
+    },
+    {
+      "case_id": "GS-024",
+      "group": "normal_clean",
+      "category": "jeans",
+      "baseline_passed": true,
+      "harness_passed": true,
+      "retries_used": 0,
+      "baseline_issues": []
+    },
+    {
+      "case_id": "GS-025",
+      "group": "normal_clean",
+      "category": "swimwear",
+      "baseline_passed": true,
+      "harness_passed": true,
+      "retries_used": 0,
+      "baseline_issues": []
+    },
+    {
+      "case_id": "GS-026",
+      "group": "normal_clean",
+      "category": "shapewear",
+      "baseline_passed": true,
+      "harness_passed": true,
+      "retries_used": 0,
+      "baseline_issues": []
+    }
+  ]
+}
