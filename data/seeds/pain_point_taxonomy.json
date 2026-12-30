@@ -1,0 +1,228 @@
+{
+  "jeans": [
+    {
+      "key": "waist_gap",
+      "label_zh": "后腰空隙/腰臀比不贴合",
+      "keywords": [
+        "waist gap",
+        "gap in the back",
+        "too big in the waist",
+        "loose waist"
+      ]
+    },
+    {
+      "key": "runs_small",
+      "label_zh": "尺码偏小/紧绷",
+      "keywords": [
+        "runs small",
+        "size up",
+        "too tight",
+        "couldn't zip",
+        "tiny waist"
+      ]
+    },
+    {
+      "key": "runs_large",
+      "label_zh": "尺码偏大/越穿越松",
+      "keywords": [
+        "runs large",
+        "size down",
+        "too big",
+        "stretched out",
+        "baggy"
+      ]
+    },
+    {
+      "key": "length_issue",
+      "label_zh": "裤长不合",
+      "keywords": [
+        "too long",
+        "too short",
+        "inseam",
+        "ankle",
+        "dragging"
+      ]
+    },
+    {
+      "key": "fabric_stiff",
+      "label_zh": "面料偏硬/弹力不足",
+      "keywords": [
+        "no stretch",
+        "stiff",
+        "rough fabric",
+        "thick denim",
+        "rigid"
+      ]
+    }
+  ],
+  "intimates": [
+    {
+      "key": "cup_fit",
+      "label_zh": "罩杯偏小/空杯/溢杯",
+      "keywords": [
+        "cup",
+        "spilling out",
+        "gapping",
+        "too small in the bust",
+        "quad boob"
+      ]
+    },
+    {
+      "key": "band_tight",
+      "label_zh": "下围勒/偏紧",
+      "keywords": [
+        "band is too tight",
+        "digs in",
+        "tight band",
+        "ribcage",
+        "clasp"
+      ]
+    },
+    {
+      "key": "strap_support",
+      "label_zh": "肩带滑落/支撑不足",
+      "keywords": [
+        "strap",
+        "falls down",
+        "no support",
+        "sag",
+        "lift"
+      ]
+    },
+    {
+      "key": "scratchy_fabric",
+      "label_zh": "面料扎人/过敏不适",
+      "keywords": [
+        "itchy",
+        "scratchy",
+        "rough lace",
+        "irritating",
+        "uncomfortable wire"
+      ]
+    },
+    {
+      "key": "runs_small",
+      "label_zh": "整体尺码偏小",
+      "keywords": [
+        "runs small",
+        "size up",
+        "too small",
+        "tiny"
+      ]
+    }
+  ],
+  "swimwear": [
+    {
+      "key": "see_through",
+      "label_zh": "湿水后透肉/衬里薄",
+      "keywords": [
+        "see through",
+        "see-through",
+        "sheer",
+        "transparent",
+        "thin lining"
+      ]
+    },
+    {
+      "key": "coverage_ride_up",
+      "label_zh": "包覆不足/易移位卷缩",
+      "keywords": [
+        "ride up",
+        "rides up",
+        "cheeky",
+        "no coverage",
+        "wedgie"
+      ]
+    },
+    {
+      "key": "padding_issue",
+      "label_zh": "胸垫移位/形状怪异",
+      "keywords": [
+        "pad",
+        "padding",
+        "cups bunch",
+        "weird shape",
+        "removable"
+      ]
+    },
+    {
+      "key": "runs_small",
+      "label_zh": "尺码偏小/勒肉",
+      "keywords": [
+        "runs small",
+        "size up",
+        "too tight",
+        "digs into hips",
+        "torso too short"
+      ]
+    },
+    {
+      "key": "color_fade",
+      "label_zh": "掉色/洗后变形",
+      "keywords": [
+        "fade",
+        "bleed",
+        "lost shape",
+        "stretched in water"
+      ]
+    }
+  ],
+  "shapewear": [
+    {
+      "key": "roll_down",
+      "label_zh": "腰边卷边/下滑",
+      "keywords": [
+        "roll down",
+        "rolls down",
+        "rolling",
+        "slides down",
+        "won't stay up"
+      ]
+    },
+    {
+      "key": "digging_pain",
+      "label_zh": "勒痕/压迫/穿着困难",
+      "keywords": [
+        "digs in",
+        "pinch",
+        "marks",
+        "hard to get on",
+        "suffocating",
+        "too tight"
+      ]
+    },
+    {
+      "key": "runs_small",
+      "label_zh": "尺码偏小/需拍大",
+      "keywords": [
+        "runs small",
+        "size up",
+        "couldn't pull up",
+        "way too small"
+      ]
+    },
+    {
+      "key": "breathability_odor",
+      "label_zh": "闷热不透气/有异味",
+      "keywords": [
+        "hot",
+        "sweaty",
+        "smell",
+        "odor",
+        "doesn't breathe",
+        "chemical"
+      ]
+    },
+    {
+      "key": "low_compression",
+      "label_zh": "塑形力偏弱/接缝明显",
+      "keywords": [
+        "no compression",
+        "no control",
+        "shows through clothes",
+        "thick seam",
+        "visible line"
+      ]
+    }
+  ]
+}

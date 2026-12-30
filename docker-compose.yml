@@ -1,0 +1,45 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: shefitops-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-shefitops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_strong_db_password}
+      POSTGRES_DB: ${POSTGRES_DB:-shefitops}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - shefitops_pgdata:/var/lib/postgresql/data
+      - ./docs/SCHEMA.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-shefitops} -d ${POSTGRES_DB:-shefitops}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Stage 0 will create backend/Dockerfile and enable this service via profile or directly
+  api:
+    profiles: ["full"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: shefitops-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-shefitops}:${POSTGRES_PASSWORD:-change_me_strong_db_password}@db:5432/${POSTGRES_DB:-shefitops}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+volumes:
+  shefitops_pgdata:

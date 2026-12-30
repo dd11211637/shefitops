@@ -1,0 +1,20 @@
+[
+  {
+    "store_code": "shopify_us",
+    "name": "SheFit US Official (Shopify)",
+    "platform": "shopify",
+    "region": "US",
+    "currency": "USD",
+    "data_origin": "synthetic_demo",
+    "is_active": true
+  },
+  {
+    "store_code": "amazon_us",
+    "name": "SheFit US Storefront (Amazon)",
+    "platform": "amazon",
+    "region": "US",
+    "currency": "USD",
+    "data_origin": "synthetic_demo",
+    "is_active": true
+  }
+]

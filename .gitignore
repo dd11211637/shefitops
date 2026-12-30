@@ -1,0 +1,40 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# Local data & backups (keep seeds & small eval sets)
+data/raw/
+data/exports/
+backups/
+*.dump
+*.sql.gz
+*.tar.gz
+
+# Logs & OS & IDE
+logs/
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
