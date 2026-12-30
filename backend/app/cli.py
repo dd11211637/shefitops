@@ -7,6 +7,12 @@ import json
 
 from sqlalchemy import select
 
+from app.agents.subagents import (
+    run_ads_diagnosis_agent,
+    run_creative_pack_agent,
+    run_listing_optimize_agent,
+    run_product_research_agent,
+)
 from app.core.security import seed_default_users
 from app.db.models import SkillRegistry, Store
 from app.db.session import get_session_factory
@@ -68,6 +74,16 @@ def main() -> None:
     p_ask = sub.add_parser("ask-analytics", help="Run whitelisted analytics template")
     p_ask.add_argument("--template", required=True)
     p_ask.add_argument("--params", default="{}")
+
+    p_sub = sub.add_parser("run-subagent", help="Run a single specialized subagent on a SKU")
+    p_sub.add_argument(
+        "--agent",
+        required=True,
+        choices=["product_research", "listing_optimize", "creative_pack", "ads_diagnosis"],
+    )
+    p_sub.add_argument("--sku", required=True)
+    p_sub.add_argument("--window-days", type=int, default=7)
+    p_sub.add_argument("--goal", default="Optimize SKU conversion and reduce returns")
 
     args = parser.parse_args()
 
@@ -167,6 +183,43 @@ def main() -> None:
                     allowed_store_ids=[int(s) for s in all_stores],
                 )
             )
+            return
+
+        if args.command == "run-subagent":
+            if args.agent == "product_research":
+                res = run_product_research_agent(
+                    db,
+                    sku_identifier=args.sku,
+                    window_days=args.window_days,
+                    goal_text=args.goal,
+                )
+            else:
+                # Build upstream research_brief automatically for standalone CLI testing
+                research = run_product_research_agent(
+                    db,
+                    sku_identifier=args.sku,
+                    window_days=args.window_days,
+                    goal_text=args.goal,
+                )
+                brief = research.output_json or {}
+                if args.agent == "listing_optimize":
+                    res = run_listing_optimize_agent(
+                        db, sku_identifier=args.sku, research_brief=brief, goal_text=args.goal
+                    )
+                elif args.agent == "creative_pack":
+                    res = run_creative_pack_agent(
+                        db, sku_identifier=args.sku, research_brief=brief, goal_text=args.goal
+                    )
+                else:
+                    res = run_ads_diagnosis_agent(
+                        db,
+                        sku_identifier=args.sku,
+                        research_brief=brief,
+                        window_days=args.window_days,
+                        goal_text=args.goal,
+                    )
+            db.commit()
+            _print_json(res.to_dict())
             return
 
 
