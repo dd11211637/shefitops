@@ -2,13 +2,21 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
 from app.core.enums import ErrorCode, EtlDataDomain
 from app.core.errors import AppError
+from app.core.security import (
+    CurrentUser,
+    enforce_store_scope,
+    get_current_user,
+    get_effective_store_ids,
+    require_admin,
+    write_audit_log,
+)
 from app.data.connectors.local_file import LocalFileConnector
 from app.data.etl import run_etl_batch
 from app.data.metrics_service import (
@@ -39,8 +47,16 @@ class EtlImportRequest(BaseModel):
 
 
 @router.get("/stores")
-def list_stores(db: Session = Depends(get_db)) -> dict[str, Any]:  # noqa: B008
-    stores = db.scalars(select(Store).order_by(Store.id.asc())).all()
+def list_stores(
+    current_user: CurrentUser = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> dict[str, Any]:
+    allowed_ids = get_effective_store_ids(db, current_user)
+    if not allowed_ids:
+        return {"items": []}
+    stores = db.scalars(
+        select(Store).where(Store.id.in_(allowed_ids)).order_by(Store.id.asc())
+    ).all()
     return {
         "items": [
             {
@@ -63,9 +79,15 @@ def list_products(
     store_id: int | None = None,
     category: str | None = None,
     search: str | None = None,
+    current_user: CurrentUser = Depends(get_current_user),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> dict[str, Any]:
-    store_ids = [store_id] if store_id is not None else None
+    if store_id is not None:
+        enforce_store_scope(db, current_user, store_id)
+        store_ids = [store_id]
+    else:
+        store_ids = get_effective_store_ids(db, current_user)
+
     items = list_products_with_summary(
         db,
         store_ids=store_ids,
@@ -79,24 +101,7 @@ def list_products(
 def product_overview(
     sku_id: str,
     window_days: int = Query(default=7, ge=1, le=90),
-    db: Session = Depends(get_db),  # noqa: B008
-) -> dict[str, Any]:
-    overview = get_sku_overview(db, sku_identifier=sku_id, window_days=window_days)
-    if overview is None:
-        raise AppError(
-            error_code=ErrorCode.RESOURCE_NOT_FOUND,
-            message=f"Product '{sku_id}' not found",
-            status_code=404,
-        )
-    return overview
-
-
-@router.get("/products/{sku_id}/reviews")
-def product_reviews(
-    sku_id: str,
-    window_days: int = Query(default=30, ge=1, le=365),
-    rating_max: int | None = Query(default=None, ge=1, le=5),
-    limit: int = Query(default=50, ge=1, le=200),
+    current_user: CurrentUser = Depends(get_current_user),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> dict[str, Any]:
     product = resolve_product(db, sku_id)
@@ -106,6 +111,29 @@ def product_reviews(
             message=f"Product '{sku_id}' not found",
             status_code=404,
         )
+    enforce_store_scope(db, current_user, product.store_id)
+    overview = get_sku_overview(db, sku_identifier=product.id, window_days=window_days)
+    assert overview is not None
+    return overview
+
+
+@router.get("/products/{sku_id}/reviews")
+def product_reviews(
+    sku_id: str,
+    window_days: int = Query(default=30, ge=1, le=365),
+    rating_max: int | None = Query(default=None, ge=1, le=5),
+    limit: int = Query(default=50, ge=1, le=200),
+    current_user: CurrentUser = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> dict[str, Any]:
+    product = resolve_product(db, sku_id)
+    if product is None:
+        raise AppError(
+            error_code=ErrorCode.RESOURCE_NOT_FOUND,
+            message=f"Product '{sku_id}' not found",
+            status_code=404,
+        )
+    enforce_store_scope(db, current_user, product.store_id)
 
     cutoff = datetime.now(UTC) - timedelta(days=window_days)
     stmt = (
@@ -146,8 +174,19 @@ def list_market_signals(
     category: str | None = None,
     sku_id: int | None = None,
     limit: int = Query(default=50, ge=1, le=200),
+    current_user: CurrentUser = Depends(get_current_user),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> dict[str, Any]:
+    if sku_id is not None:
+        product = resolve_product(db, sku_id)
+        if product is None:
+            raise AppError(
+                error_code=ErrorCode.RESOURCE_NOT_FOUND,
+                message=f"Product '{sku_id}' not found",
+                status_code=404,
+            )
+        enforce_store_scope(db, current_user, product.store_id)
+
     stmt = select(MarketSignal).order_by(desc(MarketSignal.observed_date)).limit(limit)
     if category:
         stmt = stmt.where(MarketSignal.category == category)
@@ -184,6 +223,8 @@ def list_market_signals(
 @router.post("/etl/import")
 def trigger_etl_import(
     payload: EtlImportRequest,
+    request: Request,
+    admin: CurrentUser = Depends(require_admin),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> dict[str, Any]:
     raw_path = Path(payload.file_path)
@@ -211,6 +252,20 @@ def trigger_etl_import(
         batch,
         quarantine_duplicates=payload.quarantine_duplicates,
     )
+    write_audit_log(
+        db,
+        action="etl.import",
+        resource_type="etl_batch",
+        resource_id=str(result.batch_id),
+        detail={
+            "data_domain": result.data_domain,
+            "inserted_rows": result.inserted_rows,
+            "quarantined_rows": result.quarantined_rows,
+        },
+        actor=admin,
+        request=request,
+    )
+    db.commit()
     return {
         "batch_id": result.batch_id,
         "batch_uid": result.batch_uid,
@@ -228,6 +283,7 @@ def trigger_etl_import(
 def list_etl_batches(
     data_domain: str | None = None,
     limit: int = Query(default=30, ge=1, le=200),
+    _user: CurrentUser = Depends(get_current_user),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> dict[str, Any]:
     stmt = select(EtlBatch).order_by(desc(EtlBatch.started_at)).limit(limit)
@@ -263,6 +319,7 @@ def list_etl_quarantine(
     batch_id: int | None = None,
     reject_reason: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
+    _user: CurrentUser = Depends(get_current_user),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> dict[str, Any]:
     rev_stmt = select(ReviewQuarantine).order_by(desc(ReviewQuarantine.created_at)).limit(limit)
