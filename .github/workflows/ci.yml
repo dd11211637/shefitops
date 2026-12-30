@@ -1,0 +1,75 @@
+name: SheFitOps CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: shefitops
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: shefitops
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "./backend[dev]"
+
+      - name: Ruff lint
+        run: ruff check backend
+
+      - name: Run Alembic migrations & seed synthetic demo data
+        env:
+          DATABASE_URL: postgresql+psycopg://shefitops:ci_password@localhost:5432/shefitops
+          JWT_SECRET: ci-super-secret-jwt-key-at-least-32-chars
+          EMBEDDING_API_KEY: ""
+          APP_ENV: test
+        run: |
+          cd backend && alembic upgrade head && cd ..
+          python scripts/seed_data_layer.py --fallback-synthetic --run-dirty-sample
+          cd backend && python -m app.cli seed-harness && cd ..
+
+      - name: Run pytest suite
+        env:
+          DATABASE_URL: postgresql+psycopg://shefitops:ci_password@localhost:5432/shefitops
+          JWT_SECRET: ci-super-secret-jwt-key-at-least-32-chars
+          EMBEDDING_API_KEY: ""
+          APP_ENV: test
+        run: pytest backend/tests -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install and build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
