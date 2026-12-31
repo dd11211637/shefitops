@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Search, ShieldAlert, Sparkles } from "lucide-react";
+import {
+  CheckCircle2,
+  ExternalLink,
+  Globe,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Sparkles,
+} from "lucide-react";
 import { apiRequest } from "../api/client";
 
 interface ProductSummary {
@@ -57,6 +65,21 @@ interface QuarantineResp {
   reviews_quarantine: Array<{ id: number; reject_reason: string; detail: string }>;
 }
 
+interface MarketSignalItem {
+  id: number;
+  signal_uid: string;
+  signal_source: string;
+  category: string;
+  keyword_or_topic: string;
+  metric_name: string;
+  metric_value: number | null;
+  competitor_price_usd: number | null;
+  summary_text: string;
+  source_url: string | null;
+  data_origin: string;
+  observed_date: string;
+}
+
 const CAT_LABELS: Record<string, string> = {
   shapewear: "塑身衣",
   swimwear: "泳装",
@@ -96,9 +119,14 @@ export default function DataPage({
 }: {
   onDiagnoseSku: (skuCode: string) => void;
 }) {
-  const [subTab, setSubTab] = useState<"products" | "ask" | "quality">("products");
+  const [subTab, setSubTab] = useState<"products" | "public" | "ask" | "quality">("products");
   const [products, setProducts] = useState<ProductSummary[]>([]);
   const [quarantine, setQuarantine] = useState<QuarantineResp | null>(null);
+  const [signals, setSignals] = useState<MarketSignalItem[]>([]);
+  const [syncingPublic, setSyncingPublic] = useState(false);
+  const [syncMsg, setSyncMsg] = useState("");
+  const [customDomain, setCustomDomain] = useState("");
+  const [customCat, setCustomCat] = useState("shapewear");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [selectedSku, setSelectedSku] = useState<SkuOverview | null>(null);
 
@@ -109,18 +137,62 @@ export default function DataPage({
   const [askRows, setAskRows] = useState<Array<Record<string, unknown>>>([]);
   const [error, setError] = useState("");
 
-  useEffect(() => {
+  const loadData = () => {
     const q = categoryFilter ? `?category=${categoryFilter}` : "";
+    const sigQ = categoryFilter ? `?category=${categoryFilter}&limit=80` : "?limit=80";
     Promise.all([
       apiRequest<{ items: ProductSummary[] }>(`/api/products${q}`),
       apiRequest<QuarantineResp>("/api/etl/quarantine?limit=30"),
+      apiRequest<{ items: MarketSignalItem[] }>(`/api/market-signals${sigQ}`),
     ])
-      .then(([pRes, qRes]) => {
+      .then(([pRes, qRes, sRes]) => {
         setProducts(pRes.items);
         setQuarantine(qRes);
+        setSignals(sRes.items || []);
       })
       .catch((e) => setError(e instanceof Error ? e.message : "加载商品数据失败"));
+  };
+
+  useEffect(() => {
+    loadData();
   }, [categoryFilter]);
+
+  const handleSyncPublic = async () => {
+    try {
+      setSyncingPublic(true);
+      setError("");
+      setSyncMsg("");
+      const body = customDomain.trim()
+        ? {
+            sources: ["shopify_competitor"],
+            custom_shopify_domain: customDomain.trim(),
+            custom_category: customCat,
+          }
+        : {
+            sources: ["shopify_competitor", "google_suggest", "google_news"],
+            categories: categoryFilter
+              ? [categoryFilter]
+              : ["shapewear", "intimates", "jeans", "swimwear"],
+          };
+      const res = await apiRequest<{
+        fetched: number;
+        inserted: number;
+        duplicates: number;
+        duration_ms: number;
+      }>("/api/market-signals/sync", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      setSyncMsg(
+        `同步完成！本次拉取 ${res.fetched} 条欧美公域情报（新增入库 ${res.inserted} 条，去重跳过 ${res.duplicates} 条，耗时 ${(res.duration_ms / 1000).toFixed(1)}s），AI 对话与方案生成已自动接入这些最新公域数据。`
+      );
+      loadData();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "公域情报同步失败");
+    } finally {
+      setSyncingPublic(false);
+    }
+  };
 
   const openDrilldown = async (skuCode: string) => {
     try {
@@ -165,6 +237,14 @@ export default function DataPage({
             }`}
           >
             商品健康度 ({products.length})
+          </button>
+          <button
+            onClick={() => setSubTab("public")}
+            className={`px-3.5 py-1.5 rounded-lg ${
+              subTab === "public" ? "bg-violet-600 text-white" : "text-slate-600"
+            }`}
+          >
+            欧美公域情报 ({signals.length})
           </button>
           <button
             onClick={() => setSubTab("ask")}
@@ -445,6 +525,109 @@ export default function DataPage({
             </div>
           )}
         </>
+      )}
+
+      {subTab === "public" && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-violet-600" />
+                  欧美公域数据中心（竞品独立站定价 + Google 搜索需求 + 欧美市场趋势）
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  实时拉取 Popilush、Knix、Good American、Andie Swim 公开在售商品价格带、Google 美国站搜索热词及欧美时尚动态，自动赋能 AI 选品与 Listing 对比
+                </p>
+              </div>
+              <button
+                disabled={syncingPublic}
+                onClick={() => void handleSyncPublic()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50 shadow-sm"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingPublic ? "animate-spin" : ""}`} />
+                {syncingPublic ? "正在拉取公域数据..." : "一键同步实时公域情报"}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100 text-xs">
+              <span className="text-slate-500">或指定抓某个竞品独立站：</span>
+              <input
+                value={customDomain}
+                onChange={(e) => setCustomDomain(e.target.value)}
+                placeholder="例如 popilush.com / knix.com（留空则同步全部默认公域源）"
+                className="border border-slate-200 rounded-lg px-3 py-1.5 w-72 focus:outline-none focus:border-violet-400"
+              />
+              <select
+                value={customCat}
+                onChange={(e) => setCustomCat(e.target.value)}
+                className="border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50"
+              >
+                <option value="shapewear">塑身衣</option>
+                <option value="intimates">内衣</option>
+                <option value="jeans">牛仔裤</option>
+                <option value="swimwear">泳装</option>
+              </select>
+            </div>
+
+            {syncMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
+                {syncMsg}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {signals.map((sig) => (
+              <div
+                key={sig.id}
+                className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-2 hover:border-violet-200 transition"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded-full bg-violet-50 text-violet-700 text-[11px] font-medium">
+                      {CAT_LABELS[sig.category] || sig.category}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                        sig.data_origin === "live_api"
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-slate-100 text-slate-500"
+                      }`}
+                    >
+                      {sig.data_origin === "live_api" ? "实时公域" : "演示信号"}
+                    </span>
+                  </div>
+                  {sig.competitor_price_usd !== null && (
+                    <span className="px-2.5 py-0.5 rounded-lg bg-amber-50 text-amber-800 text-xs font-bold">
+                      竞品价 ${sig.competitor_price_usd}
+                    </span>
+                  )}
+                </div>
+                <div className="font-semibold text-sm text-slate-900 line-clamp-1">
+                  {sig.keyword_or_topic}
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">
+                  {sig.summary_text}
+                </p>
+                <div className="flex items-center justify-between pt-1 text-[11px] text-slate-400">
+                  <span>抓取日期：{sig.observed_date}</span>
+                  {sig.source_url && (
+                    <a
+                      href={sig.source_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-violet-600 hover:underline font-medium"
+                    >
+                      查看来源
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
 
       {subTab === "ask" && (

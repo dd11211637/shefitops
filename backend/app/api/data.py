@@ -18,6 +18,7 @@ from app.core.security import (
     write_audit_log,
 )
 from app.data.connectors.local_file import LocalFileConnector
+from app.data.connectors.public_intel import sync_public_market_signals
 from app.data.etl import run_etl_batch
 from app.data.metrics_service import (
     get_sku_overview,
@@ -44,6 +45,13 @@ class EtlImportRequest(BaseModel):
     data_domain: EtlDataDomain
     file_path: str
     quarantine_duplicates: bool = False
+
+
+class PublicIntelSyncRequest(BaseModel):
+    sources: list[str] | None = None
+    categories: list[str] | None = None
+    custom_shopify_domain: str | None = None
+    custom_category: str = "shapewear"
 
 
 @router.get("/stores")
@@ -218,6 +226,33 @@ def list_market_signals(
             for s in rows
         ],
     }
+
+
+@router.post("/market-signals/sync")
+def sync_public_signals_endpoint(
+    payload: PublicIntelSyncRequest,
+    request: Request,
+    current_user: CurrentUser = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> dict[str, Any]:
+    result = sync_public_market_signals(
+        db,
+        sources=payload.sources,
+        categories=payload.categories,
+        custom_shopify_domain=payload.custom_shopify_domain,
+        custom_category=payload.custom_category,
+    )
+    write_audit_log(
+        db,
+        action="market_signals.sync_public",
+        resource_type="market_signal",
+        resource_id=result["batch_uid"],
+        detail=result,
+        actor=current_user,
+        request=request,
+    )
+    db.commit()
+    return result
 
 
 @router.post("/etl/import")

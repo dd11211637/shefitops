@@ -139,6 +139,12 @@ def agent_chat(
     ads_block = "- 近期广告表现:\n" + "\n".join(ads_lines) + "\n" if ads_lines else ""
     kb_block = f"- 品牌知识库参考:\n{kb_snippets}\n" if kb_snippets else ""
 
+    sig_lines = [
+        f"- [{s['data_origin']}] {s['keyword_or_topic']}: {s['summary_text'][:160]}"
+        for s in overview.get("market_signals", [])[:5]
+    ]
+    sig_block = "- 同品类公域市场/竞品情报:\n" + "\n".join(sig_lines) + "\n" if sig_lines else ""
+
     system_prompt = (
         "你是 SheFitOps 欧美跨境女装 AI 运营专家，正在与店铺运营人员进行多轮对话。\n"
         "以下是当前商品从 PostgreSQL 数据库实时查询到的真实经营数据（严禁编造不存在的数据）：\n"
@@ -150,7 +156,7 @@ def agent_chat(
         f"| 差评率: {m7['bad_review_rate_7d_pct']}% | 7天ROAS: {m7['roas_7d']}\n"
         f"- 近{payload.window_days}天有效评论数: {pains['sample_count']}"
         f"（样本不足标志={pains['insufficient_evidence']}）\n"
-        f"{pain_block}{ads_block}{kb_block}"
+        f"{pain_block}{ads_block}{sig_block}{kb_block}"
         "\n硬性纪律：\n"
         "1. 所有分析与建议必须基于上述真实商品数据，换一个商品就给出完全对应的结论；"
         "样本不足(<5条)时严禁编造百分比。\n"
