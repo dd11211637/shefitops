@@ -15,7 +15,7 @@ from app.core.security import (
     require_admin,
     write_audit_log,
 )
-from app.db.models import AgentRun, PatrolAlert, Product, PublishTask, TaskPlan
+from app.db.models import AgentRun, MarketSignal, PatrolAlert, Product, PublishTask, TaskPlan
 from app.db.session import get_db
 from app.evals.run_eval import DEFAULT_RESULTS_FILE, run_evaluation
 from app.patrol.service import run_patrol_scan, simulate_review_spike
@@ -182,11 +182,19 @@ def analytics_overview(
         .order_by(AgentRun.run_scope)
     ).all()
 
+    live_public_signals = int(
+        db.scalar(
+            select(func.count(MarketSignal.id)).where(MarketSignal.data_origin == "live_api")
+        )
+        or 0
+    )
+
     return {
         "kpis": {
             "total_plans": total_plans,
             "pending_approvals": pending_approvals,
             "open_patrol_alerts": open_alerts,
+            "live_public_signals": live_public_signals,
             "total_agent_runs": int(run_stats[0] or 0),
             "total_cost_usd": round(float(run_stats[1] or 0.0), 6),
             "avg_latency_ms": int(round(float(run_stats[2] or 0.0))),

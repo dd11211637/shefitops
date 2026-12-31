@@ -17,6 +17,7 @@ from app.core.enums import (
     TriggerSource,
 )
 from app.data.connectors.base import ConnectorBatch
+from app.data.connectors.public_intel import sync_public_market_signals
 from app.data.etl import run_etl_batch
 from app.data.metrics_service import get_sku_pain_points, resolve_product
 from app.db.models import PatrolAlert, Product
@@ -314,6 +315,21 @@ def _scheduled_patrol_job() -> None:
         logger.warning("Scheduled patrol job failed: %s", exc)
 
 
+def _scheduled_public_intel_sync_job() -> None:
+    try:
+        with get_session_factory()() as db:
+            res = sync_public_market_signals(db)
+            db.commit()
+            logger.info(
+                "Scheduled public intel sync completed: fetched=%d inserted=%d duplicates=%d",
+                res["fetched"],
+                res["inserted"],
+                res["duplicates"],
+            )
+    except Exception as exc:
+        logger.warning("Scheduled public intel sync failed: %s", exc)
+
+
 def start_patrol_scheduler() -> None:
     global _scheduler
     settings = get_settings()
@@ -327,9 +343,21 @@ def start_patrol_scheduler() -> None:
         id="shefitops_sku_patrol",
         replace_existing=True,
     )
+    if settings.public_intel_sync_enabled:
+        scheduler.add_job(
+            _scheduled_public_intel_sync_job,
+            trigger="interval",
+            hours=max(1, settings.public_intel_sync_interval_hours),
+            id="shefitops_public_intel_sync",
+            replace_existing=True,
+        )
     scheduler.start()
     _scheduler = scheduler
-    logger.info("APScheduler patrol started (every %dh)", settings.patrol_interval_hours)
+    logger.info(
+        "APScheduler started (patrol every %dh, public intel sync every %dh)",
+        settings.patrol_interval_hours,
+        settings.public_intel_sync_interval_hours,
+    )
 
 
 def stop_patrol_scheduler() -> None:

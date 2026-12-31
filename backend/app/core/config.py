@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     # Patrol & Guardrails Thresholds
     patrol_enabled: bool = True
     patrol_interval_hours: int = 6
+    public_intel_sync_enabled: bool = True
+    public_intel_sync_interval_hours: int = 24
     patrol_min_recent_reviews: int = 5
     patrol_bad_review_rate_threshold: float = 0.35
     patrol_pain_share_threshold: float = 0.30

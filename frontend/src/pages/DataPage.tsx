@@ -58,6 +58,15 @@ interface SkuOverview {
     spend_usd: number;
     roas: number | null;
   }>;
+  public_price_benchmark?: {
+    sample_count: number;
+    our_price_usd: number;
+    min_price_usd: number;
+    avg_price_usd: number;
+    max_price_usd: number;
+    position_label: string;
+    position_pct: number;
+  } | null;
 }
 
 interface QuarantineResp {
@@ -114,10 +123,23 @@ const REASON_LABELS: Record<string, string> = {
   NEGATIVE_METRIC: "负数异常指标",
 };
 
+const DEFAULT_SKU_BY_CAT: Record<string, string> = {
+  shapewear: "SW-SHAPE-001",
+  intimates: "SW-INTIM-001",
+  jeans: "SW-JEANS-001",
+  swimwear: "SW-SWIM-001",
+};
+
 export default function DataPage({
   onDiagnoseSku,
+  onOpenChat,
 }: {
   onDiagnoseSku: (skuCode: string) => void;
+  onOpenChat: (payload: {
+    skuCode: string;
+    initialPrompt: string;
+    autoSend?: boolean;
+  }) => void;
 }) {
   const [subTab, setSubTab] = useState<"products" | "public" | "ask" | "quality">("products");
   const [products, setProducts] = useState<ProductSummary[]>([]);
@@ -522,6 +544,57 @@ export default function DataPage({
                   </div>
                 </div>
               </div>
+
+              {/* Private vs Public Price-Band Comparison Bar */}
+              {selectedSku.public_price_benchmark && (
+                <div className="p-4 rounded-xl bg-gradient-to-r from-violet-50/70 via-white to-emerald-50/60 border border-violet-100 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                      <Globe className="w-4 h-4 text-violet-600" />
+                      私域售价 vs 欧美公域竞品价格带（基于 {selectedSku.public_price_benchmark.sample_count} 条同品类竞品）
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">
+                        {selectedSku.public_price_benchmark.position_label}
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => {
+                        const pb = selectedSku.public_price_benchmark!;
+                        onOpenChat({
+                          skuCode: selectedSku.product.sku_code,
+                          initialPrompt: `结合欧美同品类竞品价格带（最低 $${pb.min_price_usd} / 均价 $${pb.avg_price_usd} / 最高 $${pb.max_price_usd}），我方当前售价 $${pb.our_price_usd} 处于「${pb.position_label}」。请为 ${selectedSku.product.sku_code} 制定差异化定价话术、英文 Listing 卖点升级建议和广告主打切入点。`,
+                          autoSend: false,
+                        });
+                      }}
+                      className="text-xs font-semibold text-violet-700 hover:underline"
+                    >
+                      基于价格带生成差异化卖点 →
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="relative h-3 rounded-full bg-gradient-to-r from-emerald-200 via-violet-200 to-amber-200">
+                      <div
+                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-violet-700 border-2 border-white shadow"
+                        style={{
+                          left: `${Math.max(4, Math.min(96, selectedSku.public_price_benchmark.position_pct))}%`,
+                        }}
+                        title={`我方售价 $${selectedSku.public_price_benchmark.our_price_usd}`}
+                      />
+                    </div>
+                    <div className="flex justify-between text-[11px] text-slate-500">
+                      <span>竞品最低 ${selectedSku.public_price_benchmark.min_price_usd}</span>
+                      <span>
+                        我方售价{" "}
+                        <strong className="text-violet-700">
+                          ${selectedSku.public_price_benchmark.our_price_usd}
+                        </strong>{" "}
+                        · 竞品均价 ${selectedSku.public_price_benchmark.avg_price_usd}
+                      </span>
+                      <span>竞品最高 ${selectedSku.public_price_benchmark.max_price_usd}</span>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </>
@@ -610,19 +683,38 @@ export default function DataPage({
                 <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">
                   {sig.summary_text}
                 </p>
-                <div className="flex items-center justify-between pt-1 text-[11px] text-slate-400">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[11px] text-slate-400">
                   <span>抓取日期：{sig.observed_date}</span>
-                  {sig.source_url && (
-                    <a
-                      href={sig.source_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-violet-600 hover:underline font-medium"
+                  <div className="flex items-center gap-3">
+                    {sig.source_url && (
+                      <a
+                        href={sig.source_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800"
+                      >
+                        查看来源
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                    <button
+                      onClick={() => {
+                        const matchedSku =
+                          products.find((p) => p.category === sig.category)?.sku_code ||
+                          DEFAULT_SKU_BY_CAT[sig.category] ||
+                          "SW-SHAPE-001";
+                        onOpenChat({
+                          skuCode: matchedSku,
+                          initialPrompt: `参考这条最新欧美公域情报：\n【${sig.keyword_or_topic}】${sig.summary_text}\n\n请结合我家同品类商品 ${matchedSku} 的真实评论痛点、尺码库存和当前定价，输出可直接落地的差异化英文商品页卖点、TikTok 短视频切入点或主图生图建议。`,
+                          autoSend: false,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 text-violet-700 hover:text-fuchsia-600 font-semibold"
                     >
-                      查看来源
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  )}
+                      <Sparkles className="w-3 h-3" />
+                      拿来优化我家商品 →
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}

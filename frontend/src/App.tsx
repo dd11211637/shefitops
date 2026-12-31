@@ -304,6 +304,7 @@ export default function App() {
                 goalText: `全面诊断 ${skuCode} 的近期差评、尺码库存与广告表现，输出优化商品页、短视频脚本和投放建议`,
               })
             }
+            onOpenChat={handleOpenChat}
           />
         )}
         {nav === "agents" && (

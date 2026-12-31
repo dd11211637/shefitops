@@ -298,9 +298,40 @@ def get_sku_overview(
         .where(
             (MarketSignal.sku_id == product.id) | (MarketSignal.category == product.category)
         )
-        .order_by(desc(MarketSignal.observed_date))
-        .limit(8)
+        .order_by(desc(MarketSignal.observed_date), desc(MarketSignal.id))
+        .limit(20)
     ).all()
+
+    comp_prices = [
+        _to_float(sig.competitor_price_usd)
+        for sig in signals
+        if sig.competitor_price_usd is not None and _to_float(sig.competitor_price_usd) is not None
+    ]
+    comp_prices_clean = [p for p in comp_prices if p is not None and p > 0]
+    our_price = _to_float(product.price_usd) or 0.0
+
+    public_price_benchmark: dict[str, Any] | None = None
+    if comp_prices_clean:
+        min_p = round(min(comp_prices_clean), 2)
+        max_p = round(max(comp_prices_clean), 2)
+        avg_p = round(sum(comp_prices_clean) / len(comp_prices_clean), 2)
+        if our_price < avg_p * 0.8:
+            pos_label = "平替性价比带"
+        elif our_price > avg_p * 1.2:
+            pos_label = "高端溢价带"
+        else:
+            pos_label = "主流竞争带"
+        span = max(max_p - min_p, 1.0)
+        pos_pct = round(max(0.0, min(100.0, ((our_price - min_p) / span) * 100.0)), 1)
+        public_price_benchmark = {
+            "sample_count": len(comp_prices_clean),
+            "our_price_usd": our_price,
+            "min_price_usd": min_p,
+            "avg_price_usd": avg_p,
+            "max_price_usd": max_p,
+            "position_label": pos_label,
+            "position_pct": pos_pct,
+        }
 
     dos = _to_float(summary_row["days_of_supply"]) if summary_row else None
     dos_status = "ok" if dos is not None else "no_recent_sales"
@@ -355,6 +386,7 @@ def get_sku_overview(
             "inventory_risk_level": risk_level,
         },
         "ads_campaigns": ads_campaigns,
+        "public_price_benchmark": public_price_benchmark,
         "market_signals": [
             {
                 "signal_uid": sig.signal_uid,

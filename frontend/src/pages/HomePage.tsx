@@ -133,6 +133,7 @@ export default function HomePage({ onLaunchTask, onOpenChat, onNavigate }: HomeP
   const [goalText, setGoalText] = useState("");
   const [pendingApprovals, setPendingApprovals] = useState(0);
   const [openAlerts, setOpenAlerts] = useState(0);
+  const [livePublicSignals, setLivePublicSignals] = useState(0);
 
   // Inspiration prompt library (CC0 from kangise/ecommerce-ai-skills)
   const templates = promptTemplates as PromptTemplate[];
@@ -143,9 +144,13 @@ export default function HomePage({ onLaunchTask, onOpenChat, onNavigate }: HomeP
   useEffect(() => {
     Promise.all([
       apiRequest<{ items: QuickSku[] }>("/api/products"),
-      apiRequest<{ kpis: { pending_approvals: number; open_patrol_alerts: number } }>(
-        "/api/analytics/overview"
-      ),
+      apiRequest<{
+        kpis: {
+          pending_approvals: number;
+          open_patrol_alerts: number;
+          live_public_signals?: number;
+        };
+      }>("/api/analytics/overview"),
     ])
       .then(([prodRes, ovRes]) => {
         setSkus(prodRes.items);
@@ -154,6 +159,7 @@ export default function HomePage({ onLaunchTask, onOpenChat, onNavigate }: HomeP
         }
         setPendingApprovals(ovRes.kpis.pending_approvals);
         setOpenAlerts(ovRes.kpis.open_patrol_alerts);
+        setLivePublicSignals(ovRes.kpis.live_public_signals ?? 0);
       })
       .catch(() => {
         // Keep page clean even if background stats fail
@@ -209,9 +215,20 @@ export default function HomePage({ onLaunchTask, onOpenChat, onNavigate }: HomeP
                   ，另有 <strong className="text-violet-700">{pendingApprovals}</strong> 份 AI 方案待确认发布
                 </>
               )}
+              {livePublicSignals > 0 && (
+                <>
+                  ，已同步 <strong className="text-emerald-700">{livePublicSignals}</strong> 条欧美实时公域情报
+                </>
+              )}
             </span>
           </div>
           <div className="flex items-center gap-3">
+            <button
+              onClick={() => onNavigate("data")}
+              className="text-emerald-700 font-medium hover:underline"
+            >
+              公域情报 →
+            </button>
             <button
               onClick={() => onNavigate("monitor")}
               className="text-rose-600 font-medium hover:underline"
