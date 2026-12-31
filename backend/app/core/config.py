@@ -83,6 +83,9 @@ class Settings(BaseSettings):
     demo_offline_replay: bool = False
     enable_image_gen: bool = True
     image_gen_daily_limit: int = 50
+    modelscope_api_key: str = ""
+    modelscope_base_url: str = "https://api-inference.modelscope.cn/v1"
+    modelscope_image_model: str = "Qwen/Qwen-Image"
     image_gen_api_key: str = ""
     image_gen_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     image_gen_model: str = "gemini-2.5-flash-image"

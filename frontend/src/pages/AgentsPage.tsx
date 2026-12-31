@@ -603,8 +603,13 @@ export default function AgentsPage({
                             />
                             <div className="flex items-center justify-between text-[11px] text-slate-500">
                               <span>
-                                引擎：{genImgResult.provider === "gemini" ? "Google Gemini" : "本机 RTX 4070"} ·{" "}
-                                {(genImgResult.latency_ms / 1000).toFixed(1)}s
+                                引擎：
+                                {genImgResult.provider === "modelscope"
+                                  ? "魔搭云端高清商拍"
+                                  : genImgResult.provider === "gemini"
+                                    ? "Google Gemini"
+                                    : "本机 RTX 4070"}{" "}
+                                · {(genImgResult.latency_ms / 1000).toFixed(1)}s
                               </span>
                               <a
                                 href={genImgResult.image_data_url}

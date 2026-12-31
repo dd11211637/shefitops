@@ -82,6 +82,61 @@ def _translate_prompt_to_english(prompt: str, sku_title: str | None = None) -> s
         )
 
 
+def _call_modelscope_image(
+    prompt: str, api_key: str, base_url: str, model: str
+) -> tuple[bytes, str]:
+    base = base_url.rstrip("/")
+    submit_payload = json.dumps({"model": model, "prompt": prompt}).encode("utf-8")
+    submit_req = urllib.request.Request(
+        f"{base}/images/generations",
+        data=submit_payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "X-ModelScope-Async-Mode": "true",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(submit_req, timeout=25) as resp:
+        submit_data = json.loads(resp.read().decode("utf-8"))
+
+    image_url: str | None = None
+    if submit_data.get("images"):
+        first = submit_data["images"][0]
+        image_url = first.get("url") if isinstance(first, dict) else str(first)
+    else:
+        task_id = submit_data.get("task_id")
+        if not task_id:
+            raise RuntimeError(f"ModelScope returned no task_id: {submit_data}")
+        for _ in range(30):
+            time.sleep(2)
+            poll_req = urllib.request.Request(
+                f"{base}/tasks/{task_id}",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "X-ModelScope-Task-Type": "image_generation",
+                },
+            )
+            with urllib.request.urlopen(poll_req, timeout=15) as presp:
+                pdata = json.loads(presp.read().decode("utf-8"))
+            status = pdata.get("task_status")
+            if status == "SUCCEED":
+                out_imgs = pdata.get("output_images") or []
+                if out_imgs:
+                    image_url = out_imgs[0]
+                    break
+                raise RuntimeError("ModelScope task succeeded without output_images")
+            if status == "FAILED":
+                raise RuntimeError(f"ModelScope generation failed: {pdata}")
+
+    if not image_url:
+        raise RuntimeError("ModelScope image generation timed out")
+
+    with urllib.request.urlopen(image_url, timeout=30) as iresp:
+        content_type = iresp.headers.get("Content-Type", "image/png").split(";")[0].strip()
+        return iresp.read(), content_type
+
+
 def _call_gemini_image(prompt: str, api_key: str, base_url: str, model: str) -> tuple[bytes, str]:
     url = f"{base_url.rstrip('/')}/models/{model}:generateContent?key={api_key}"
     payload = json.dumps(
@@ -190,8 +245,28 @@ def generate_product_image(
     fallback_note: str | None = None
     errors: list[str] = []
 
-    # 1. Try Google Gemini Image API first when configured
-    if settings.image_gen_api_key.strip():
+    # 1. Try ModelScope (Qwen-Image / FLUX) first when configured
+    if settings.modelscope_api_key.strip():
+        try:
+            # Qwen-Image supports rich Chinese + English e-commerce prompts natively
+            is_qwen = "qwen" in settings.modelscope_image_model.lower()
+            ms_prompt = payload.prompt.strip() if is_qwen else english_prompt
+            img_bytes, mime_type = _call_modelscope_image(
+                ms_prompt,
+                api_key=settings.modelscope_api_key.strip(),
+                base_url=settings.modelscope_base_url,
+                model=settings.modelscope_image_model,
+            )
+            provider = "modelscope"
+            model_used = settings.modelscope_image_model
+            english_prompt = ms_prompt
+        except Exception as exc:
+            fallback_note = "魔搭云端生图暂不可用，已自动切换至备用引擎。"
+            errors.append(f"ModelScope error: {exc}")
+            logger.warning("ModelScope image API failed (%s), trying fallback", exc)
+
+    # 2. Try Google Gemini Image API when configured
+    if img_bytes is None and settings.image_gen_api_key.strip():
         try:
             img_bytes, mime_type = _call_gemini_image(
                 english_prompt,
