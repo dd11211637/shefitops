@@ -36,13 +36,20 @@ interface PromptTemplate {
   source: string;
 }
 
+import type { NavKey } from "../App";
+
 interface HomePageProps {
   onLaunchTask: (payload: {
     skuCode: string;
     mode: "new_launch" | "patrol_partial";
     goalText: string;
   }) => void;
-  onNavigate: (nav: "home" | "data" | "agents" | "harness" | "monitor") => void;
+  onOpenChat: (payload: {
+    skuCode: string;
+    initialPrompt: string;
+    autoSend?: boolean;
+  }) => void;
+  onNavigate: (nav: NavKey) => void;
 }
 
 const MODES = [
@@ -62,10 +69,10 @@ const MODES = [
   },
   {
     id: "creative",
-    label: "短视频脚本 & 主图词",
+    label: "短视频脚本 & 主图生图",
     mode: "patrol_partial" as const,
     icon: Video,
-    placeholder: "例如：围绕坐下不卷边痛点写 15 秒 TikTok 带货口播脚本，并生成可直接拿去 LinkFox 生图的主图提示词",
+    placeholder: "例如：围绕坐下不卷边痛点写 15 秒 TikTok 带货口播脚本，并一键生成欧美棚拍风商品主图",
   },
   {
     id: "ads",
@@ -119,7 +126,7 @@ const QUICK_SCENES = [
   },
 ];
 
-export default function HomePage({ onLaunchTask, onNavigate }: HomePageProps) {
+export default function HomePage({ onLaunchTask, onOpenChat, onNavigate }: HomePageProps) {
   const [skus, setSkus] = useState<QuickSku[]>([]);
   const [selectedSku, setSelectedSku] = useState("SW-SHAPE-001");
   const [activeModeId, setActiveModeId] = useState("full");
@@ -156,6 +163,15 @@ export default function HomePage({ onLaunchTask, onNavigate }: HomePageProps) {
   const currentMode = MODES.find((m) => m.id === activeModeId) || MODES[0];
 
   const handleSubmit = () => {
+    const finalGoal = goalText.trim() || currentMode.placeholder.replace(/^例如：/, "");
+    onOpenChat({
+      skuCode: selectedSku,
+      initialPrompt: finalGoal,
+      autoSend: true,
+    });
+  };
+
+  const handleLaunchFull = () => {
     const finalGoal = goalText.trim() || currentMode.placeholder.replace(/^例如：/, "");
     onLaunchTask({
       skuCode: selectedSku,
@@ -279,13 +295,21 @@ export default function HomePage({ onLaunchTask, onNavigate }: HomePageProps) {
               </span>
             </div>
 
-            <button
-              onClick={handleSubmit}
-              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white text-sm font-semibold hover:opacity-95 shadow-sm transition"
-            >
-              开始生成
-              <ArrowRight className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleLaunchFull}
+                className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-violet-50 border border-violet-200 text-violet-700 text-xs font-semibold hover:bg-violet-100 transition"
+              >
+                全链路审批方案
+              </button>
+              <button
+                onClick={handleSubmit}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white text-sm font-semibold hover:opacity-95 shadow-sm transition"
+              >
+                进入 AI 对话
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -402,13 +426,16 @@ export default function HomePage({ onLaunchTask, onNavigate }: HomePageProps) {
                   )}
                 </button>
                 <button
-                  onClick={() => {
-                    setGoalText(tpl.prompt);
-                    window.scrollTo({ top: 0, behavior: "smooth" });
-                  }}
+                  onClick={() =>
+                    onOpenChat({
+                      skuCode: selectedSku,
+                      initialPrompt: tpl.prompt,
+                      autoSend: false,
+                    })
+                  }
                   className="text-xs font-semibold text-violet-700 hover:text-fuchsia-600"
                 >
-                  套用到工作台 →
+                  套用到对话 →
                 </button>
               </div>
             </div>

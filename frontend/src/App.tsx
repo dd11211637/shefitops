@@ -4,7 +4,10 @@ import {
   BookOpen,
   Home,
   LogOut,
+  MessageSquare,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
   Sparkles,
   Wand2,
 } from "lucide-react";
@@ -15,12 +18,13 @@ import {
   loginApi,
 } from "./api/client";
 import AgentsPage from "./pages/AgentsPage";
+import ChatPage from "./pages/ChatPage";
 import DataPage from "./pages/DataPage";
 import HarnessPage from "./pages/HarnessPage";
 import HomePage from "./pages/HomePage";
 import MonitorPage from "./pages/MonitorPage";
 
-type NavKey = "home" | "data" | "agents" | "harness" | "monitor";
+export type NavKey = "home" | "chat" | "data" | "agents" | "harness" | "monitor";
 
 export interface PendingLaunch {
   skuCode: string;
@@ -29,10 +33,19 @@ export interface PendingLaunch {
   nonce: number;
 }
 
+export interface PendingChat {
+  skuCode: string;
+  initialPrompt: string;
+  autoSend?: boolean;
+  nonce: number;
+}
+
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(() => getStoredUser());
   const [nav, setNav] = useState<NavKey>("home");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [pendingLaunch, setPendingLaunch] = useState<PendingLaunch | null>(null);
+  const [pendingChat, setPendingChat] = useState<PendingChat | null>(null);
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("change_me_admin_123");
   const [loginErr, setLoginErr] = useState("");
@@ -65,6 +78,15 @@ export default function App() {
   }) => {
     setPendingLaunch({ ...payload, nonce: Date.now() });
     setNav("agents");
+  };
+
+  const handleOpenChat = (payload: {
+    skuCode: string;
+    initialPrompt: string;
+    autoSend?: boolean;
+  }) => {
+    setPendingChat({ ...payload, nonce: Date.now() });
+    setNav("chat");
   };
 
   if (!user) {
@@ -137,6 +159,7 @@ export default function App() {
       group: "AI 创作与执行",
       items: [
         { key: "home", label: "工作台首页", icon: Home },
+        { key: "chat", label: "AI 对话与生图", icon: MessageSquare },
         { key: "agents", label: "AI 方案与审批", icon: Wand2 },
       ],
     },
@@ -154,28 +177,50 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen flex bg-[#fafafd] text-slate-900">
-      {/* Light, Airy LinkFox-style Sidebar */}
-      <aside className="w-56 bg-white border-r border-slate-200/80 flex flex-col justify-between p-4 shrink-0">
-        <div className="space-y-6">
-          <button
-            onClick={() => setNav("home")}
-            className="flex items-center gap-2.5 px-2 text-left"
-          >
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-violet-600 to-fuchsia-600 flex items-center justify-center shadow-sm">
-              <Sparkles className="w-4 h-4 text-white" />
-            </div>
-            <div>
-              <div className="font-bold text-base tracking-tight text-slate-900">
-                SheFitOps <span className="text-violet-600 text-xs align-top">AI</span>
+    <div className="h-screen overflow-hidden flex bg-[#fafafd] text-slate-900">
+      {/* Fixed, Collapsible Light Sidebar (does NOT scroll with main content) */}
+      <aside
+        className={`${
+          sidebarCollapsed ? "w-[72px] px-2.5" : "w-56 px-4"
+        } h-full bg-white border-r border-slate-200/80 flex flex-col justify-between py-4 shrink-0 transition-all duration-200`}
+      >
+        <div className="space-y-5 overflow-y-auto overflow-x-hidden">
+          <div className="flex items-center justify-between gap-1 px-1">
+            <button
+              onClick={() => setNav("home")}
+              title="SheFitOps AI 首页"
+              className="flex items-center gap-2.5 text-left min-w-0"
+            >
+              <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-violet-600 to-fuchsia-600 flex items-center justify-center shadow-sm shrink-0">
+                <Sparkles className="w-4 h-4 text-white" />
               </div>
-            </div>
-          </button>
+              {!sidebarCollapsed && (
+                <div className="font-bold text-base tracking-tight text-slate-900 truncate">
+                  SheFitOps <span className="text-violet-600 text-xs align-top">AI</span>
+                </div>
+              )}
+            </button>
 
-          <nav className="space-y-5">
+            <button
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              title={sidebarCollapsed ? "展开导航栏" : "收起导航栏"}
+              aria-label={sidebarCollapsed ? "展开导航栏" : "收起导航栏"}
+              className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 transition"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+
+          <nav className="space-y-4">
             {navGroups.map((grp) => (
               <div key={grp.group} className="space-y-1">
-                <div className="px-2.5 text-[11px] font-medium text-slate-400">{grp.group}</div>
+                {!sidebarCollapsed && (
+                  <div className="px-2.5 text-[11px] font-medium text-slate-400">{grp.group}</div>
+                )}
                 {grp.items.map((item) => {
                   const Icon = item.icon;
                   const active = nav === item.key;
@@ -183,14 +228,19 @@ export default function App() {
                     <button
                       key={item.key}
                       onClick={() => setNav(item.key)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium transition ${
+                      title={item.label}
+                      className={`w-full flex items-center ${
+                        sidebarCollapsed ? "justify-center px-0" : "gap-2.5 px-3"
+                      } py-2 rounded-xl text-sm font-medium transition ${
                         active
                           ? "bg-violet-50 text-violet-700"
                           : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
                       }`}
                     >
-                      <Icon className={`w-4 h-4 ${active ? "text-violet-600" : "text-slate-400"}`} />
-                      {item.label}
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${active ? "text-violet-600" : "text-slate-400"}`}
+                      />
+                      {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                     </button>
                   );
                 })}
@@ -199,31 +249,51 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="border-t border-slate-100 pt-3 space-y-2">
-          <div className="px-2.5 flex items-center gap-2.5">
+        <div className="border-t border-slate-100 pt-3 space-y-2 shrink-0">
+          <div
+            className={`flex items-center ${
+              sidebarCollapsed ? "justify-center" : "gap-2.5 px-2"
+            }`}
+            title={`${user.username} (${user.role === "admin" ? "店长" : "运营"})`}
+          >
             <div className="w-8 h-8 rounded-full bg-violet-100 text-violet-700 font-bold text-xs flex items-center justify-center shrink-0">
               {user.username.slice(0, 1).toUpperCase()}
             </div>
-            <div className="min-w-0">
-              <div className="font-semibold text-xs text-slate-800 truncate">{user.username}</div>
-              <div className="text-[11px] text-slate-400">
-                {user.role === "admin" ? "店长 · 全店权限" : "运营 · 独立站"}
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="font-semibold text-xs text-slate-800 truncate">{user.username}</div>
+                <div className="text-[11px] text-slate-400">
+                  {user.role === "admin" ? "店长 · 全店权限" : "运营 · 独立站"}
+                </div>
               </div>
-            </div>
+            )}
           </div>
           <button
             onClick={handleLogout}
-            className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+            title="退出登录"
+            className={`w-full flex items-center ${
+              sidebarCollapsed ? "justify-center px-0" : "gap-2 px-3"
+            } py-1.5 rounded-lg text-xs text-slate-500 hover:bg-slate-50 hover:text-slate-800`}
           >
-            <LogOut className="w-3.5 h-3.5" />
-            退出登录
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            {!sidebarCollapsed && <span>退出登录</span>}
           </button>
         </div>
       </aside>
 
-      <main className="flex-1 p-6 md:p-8 overflow-y-auto">
+      <main className="flex-1 h-full p-5 md:p-7 overflow-y-auto">
         {nav === "home" && (
-          <HomePage onLaunchTask={handleLaunchFromHome} onNavigate={setNav} />
+          <HomePage
+            onLaunchTask={handleLaunchFromHome}
+            onOpenChat={handleOpenChat}
+            onNavigate={setNav}
+          />
+        )}
+        {nav === "chat" && (
+          <ChatPage
+            pendingChat={pendingChat}
+            onLaunchFullPlan={handleLaunchFromHome}
+          />
         )}
         {nav === "data" && (
           <DataPage

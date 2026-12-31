@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.agents import router as agents_router
 from app.api.auth import router as auth_router
+from app.api.creative import router as creative_router
 from app.api.data import router as data_router
 from app.api.harness import router as harness_router
 from app.api.health import router as health_router
@@ -114,6 +115,7 @@ def create_app() -> FastAPI:
     app.include_router(data_router)
     app.include_router(harness_router)
     app.include_router(agents_router)
+    app.include_router(creative_router)
     app.include_router(monitor_router)
     return app
 

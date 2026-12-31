@@ -4,8 +4,10 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   FileText,
   Image as ImageIcon,
+  Loader2,
   Megaphone,
   Play,
   RotateCcw,
@@ -122,6 +124,15 @@ export default function AgentsPage({
   const [captureExp, setCaptureExp] = useState(true);
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
+  const [genImgLoading, setGenImgLoading] = useState(false);
+  const [genImgResult, setGenImgResult] = useState<{
+    image_data_url: string;
+    provider: string;
+    model: string;
+    file_name: string;
+    latency_ms: number;
+    fallback_note: string | null;
+  } | null>(null);
 
   const loadAll = async (selectId?: number) => {
     try {
@@ -179,6 +190,38 @@ export default function AgentsPage({
     void navigator.clipboard.writeText(text);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1800);
+  };
+
+  const handleGenerateMainImage = async (prompt: string, negativePrompt: string, sku: string) => {
+    try {
+      setGenImgLoading(true);
+      setError("");
+      const res = await apiRequest<{
+        image_data_url: string;
+        provider: string;
+        model: string;
+        file_name: string;
+        latency_ms: number;
+        fallback_note: string | null;
+      }>("/api/creative/generate-image", {
+        method: "POST",
+        body: JSON.stringify({
+          prompt,
+          negative_prompt: negativePrompt,
+          sku_code: sku,
+        }),
+      });
+      setGenImgResult(res);
+      setMsg(
+        res.fallback_note
+          ? `主图生成成功！${res.fallback_note}`
+          : "主图生成成功！可直接预览或下载原图。"
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "主图生成失败");
+    } finally {
+      setGenImgLoading(false);
+    }
   };
 
   const handleResume = async (planId: number) => {
@@ -500,23 +543,42 @@ export default function AgentsPage({
                     )}
 
                     {creative.main_image_prompt && (
-                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
-                        <div className="flex items-center justify-between">
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                             <ImageIcon className="w-3.5 h-3.5 text-violet-600" />
-                            主图提示词（可直接复制到 LinkFox / Midjourney）
+                            商品主图方案（支持一键直接生图）
                           </span>
-                          <button
-                            onClick={() =>
-                              copyText(
-                                "prompt",
-                                `${creative.main_image_prompt.subject}, ${creative.main_image_prompt.lighting} --no ${creative.main_image_prompt.negative_prompt}`
-                              )
-                            }
-                            className="inline-flex items-center gap-1 text-xs text-violet-700 font-medium hover:underline"
-                          >
-                            {copiedKey === "prompt" ? "已复制" : "复制提示词"}
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() =>
+                                copyText(
+                                  "prompt",
+                                  `${creative.main_image_prompt.subject}, ${creative.main_image_prompt.lighting} --no ${creative.main_image_prompt.negative_prompt}`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800"
+                            >
+                              {copiedKey === "prompt" ? "已复制" : "复制提示词"}
+                            </button>
+                            <button
+                              disabled={genImgLoading}
+                              onClick={() =>
+                                void handleGenerateMainImage(
+                                  `${creative.main_image_prompt.subject}, ${creative.main_image_prompt.lighting}, e-commerce studio product photography`,
+                                  creative.main_image_prompt.negative_prompt || "",
+                                  selectedPlan.sku_code
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+                            >
+                              {genImgLoading ? (
+                                <><Loader2 className="w-3.5 h-3.5 animate-spin" /> 生图中...</>
+                              ) : (
+                                <><Sparkles className="w-3.5 h-3.5" /> 一键生成主图</>
+                              )}
+                            </button>
+                          </div>
                         </div>
                         <div className="text-xs text-slate-700">
                           <strong>画面主体：</strong>
@@ -532,6 +594,29 @@ export default function AgentsPage({
                             </span>
                           ))}
                         </div>
+                        {genImgResult && (
+                          <div className="pt-2 space-y-2 border-t border-slate-200/80">
+                            <img
+                              src={genImgResult.image_data_url}
+                              alt="AI 生成的商品主图"
+                              className="w-full max-w-sm rounded-xl border border-slate-200 shadow-sm"
+                            />
+                            <div className="flex items-center justify-between text-[11px] text-slate-500">
+                              <span>
+                                引擎：{genImgResult.provider === "gemini" ? "Google Gemini" : "本机 RTX 4070"} ·{" "}
+                                {(genImgResult.latency_ms / 1000).toFixed(1)}s
+                              </span>
+                              <a
+                                href={genImgResult.image_data_url}
+                                download={genImgResult.file_name}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600 text-white font-medium hover:bg-violet-700"
+                              >
+                                <Download className="w-3 h-3" />
+                                下载原图
+                              </a>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

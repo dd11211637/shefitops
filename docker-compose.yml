@@ -29,6 +29,8 @@ services:
       - .env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-shefitops}:${POSTGRES_PASSWORD:-change_me_strong_db_password}@db:5432/${POSTGRES_DB:-shefitops}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/app/data
       - ./skills:/app/skills:ro

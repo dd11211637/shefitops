@@ -81,8 +81,12 @@ class Settings(BaseSettings):
     # Adapters & Optional Switches
     publisher_adapter: str = "local_mock"
     demo_offline_replay: bool = False
-    enable_image_gen: bool = False
-    image_gen_daily_limit: int = 10
+    enable_image_gen: bool = True
+    image_gen_daily_limit: int = 50
+    image_gen_api_key: str = ""
+    image_gen_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    image_gen_model: str = "gemini-2.5-flash-image"
+    image_gen_local_url: str = "http://host.docker.internal:7865"
     feishu_webhook_url: str = ""
 
     @property
