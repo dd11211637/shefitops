@@ -19,6 +19,116 @@ _KB_DOCS_DIR = _REPO_ROOT / "data" / "seeds" / "kb_docs"
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)
 _TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]")
 
+_CATEGORY_ALIASES: dict[str, str] = {
+    "all": "general",
+    "general": "general",
+    "jeans": "jeans",
+    "intimates": "intimates",
+    "swimwear": "swimwear",
+    "shapewear": "shapewear",
+}
+
+_PLATFORM_ALIASES: dict[str, str] = {
+    "all": "general",
+    "general": "general",
+    "tiktok": "tiktok",
+    "tiktok_ads": "tiktok",
+    "tiktok_shop": "tiktok",
+    "meta": "meta",
+    "meta_ads": "meta",
+    "facebook": "meta",
+    "instagram": "meta",
+    "shopify": "shopify",
+    "amazon": "amazon",
+    "amazon_ads": "amazon",
+    "google_ads": "google",
+    "walmart": "walmart",
+}
+
+_SEMANTIC_TO_DB_DOC_TYPE: dict[str, str] = {
+    "brand": "brand",
+    "brand_voice": "brand",
+    "product": "product",
+    "product_card": "product",
+    "size_chart": "size_chart",
+    "compliance": "compliance",
+    "experience": "experience",
+    "reject_experience": "experience",
+}
+
+_DB_TO_SEMANTIC_DOC_TYPE: dict[str, str] = {
+    "brand": "brand_voice",
+    "product": "product_card",
+    "size_chart": "size_chart",
+    "compliance": "compliance",
+    "experience": "experience",
+}
+
+
+def normalize_category(category: str | None) -> str:
+    if not category:
+        return "general"
+    return _CATEGORY_ALIASES.get(category.strip().lower(), category.strip().lower())
+
+
+def normalize_platform(platform: str | None) -> str:
+    if not platform:
+        return "general"
+    return _PLATFORM_ALIASES.get(platform.strip().lower(), platform.strip().lower())
+
+
+def resolve_kb_metadata(
+    *,
+    doc_key: str,
+    title: str,
+    doc_type: str,
+    category: str,
+    content_md: str = "",
+    frontmatter: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """Deterministically resolve structured metadata (category, platform, doc_type)."""
+    fm = frontmatter or {}
+    norm_cat = normalize_category(str(fm.get("category") or category))
+
+    raw_platform = str(fm.get("platform") or "").strip().lower()
+    if raw_platform:
+        norm_plat = normalize_platform(raw_platform)
+    else:
+        probe = f"{doc_key} {title}".lower()
+        if "tiktok" in probe:
+            norm_plat = "tiktok"
+        elif "meta" in probe or "facebook" in probe:
+            norm_plat = "meta"
+        elif "shopify" in probe:
+            norm_plat = "shopify"
+        elif "amazon" in probe:
+            norm_plat = "amazon"
+        else:
+            norm_plat = "general"
+
+    raw_dt = str(fm.get("doc_type") or doc_type).strip().lower()
+    if raw_dt == "reject_experience":
+        semantic_dt = "reject_experience"
+    elif raw_dt == "experience":
+        key_lower = f"{doc_key} {title}".lower()
+        is_reject_doc = (
+            doc_key.startswith("exp_")
+            or "reject" in key_lower
+            or "复盘" in title
+            or "冲突" in title
+            or "避坑" in title
+            or "驳回" in content_md[:200]
+        )
+        semantic_dt = "reject_experience" if is_reject_doc else "experience"
+    else:
+        semantic_dt = _DB_TO_SEMANTIC_DOC_TYPE.get(raw_dt, raw_dt)
+
+    return {
+        "category": norm_cat,
+        "platform": norm_plat,
+        "doc_type": semantic_dt,
+    }
+
 
 def parse_markdown_frontmatter(raw_md: str) -> tuple[dict[str, Any], str]:
     match = _FRONTMATTER_RE.match(raw_md.lstrip("\ufeff"))
@@ -182,8 +292,10 @@ def seed_kb_documents(db: Session, docs_dir: Path = _KB_DOCS_DIR) -> dict[str, A
         meta, body = parse_markdown_frontmatter(raw)
         doc_key = str(meta.get("doc_key") or md_path.stem).strip()
         title = str(meta.get("title") or doc_key).strip()
-        doc_type = str(meta.get("doc_type") or "brand").strip()
-        category = str(meta.get("category") or "all").strip()
+        raw_doc_type = str(meta.get("doc_type") or "brand").strip().lower()
+        doc_type = _SEMANTIC_TO_DB_DOC_TYPE.get(raw_doc_type, raw_doc_type)
+        raw_cat = str(meta.get("category") or "all").strip().lower()
+        category = "all" if raw_cat == "general" else raw_cat
 
         existing = db.scalar(select(KbDocument).where(KbDocument.doc_key == doc_key))
         if existing is None:
@@ -215,43 +327,121 @@ def seed_kb_documents(db: Session, docs_dir: Path = _KB_DOCS_DIR) -> dict[str, A
     }
 
 
+def _matches_metadata_filters(
+    meta: dict[str, str],
+    *,
+    target_category: str | None,
+    target_platform: str | None,
+    target_doc_type: str | None,
+    include_general: bool,
+    exclude_doc_types: set[str] | None,
+) -> bool:
+    if exclude_doc_types and meta["doc_type"] in exclude_doc_types:
+        return False
+
+    # Category hard filter: never leak other categories
+    if target_category and target_category != "general":
+        if include_general:
+            if meta["category"] not in (target_category, "general"):
+                return False
+        else:
+            if meta["category"] != target_category:
+                return False
+
+    # Platform hard filter: never leak other platforms (e.g. meta rules into tiktok)
+    if target_platform and target_platform != "general":
+        if include_general:
+            if meta["platform"] not in (target_platform, "general"):
+                return False
+        else:
+            if meta["platform"] != target_platform:
+                return False
+
+    # Doc-type hard filter (supports both semantic and DB canonical names)
+    if target_doc_type:
+        want = target_doc_type.strip().lower()
+        db_equiv = _SEMANTIC_TO_DB_DOC_TYPE.get(want, want)
+        sem_equiv = _DB_TO_SEMANTIC_DOC_TYPE.get(want, want)
+        if want == "reject_experience":
+            if meta["doc_type"] != "reject_experience":
+                return False
+        elif meta["doc_type"] not in (want, sem_equiv) and _SEMANTIC_TO_DB_DOC_TYPE.get(
+            meta["doc_type"], meta["doc_type"]
+        ) != db_equiv:
+            return False
+
+    return True
+
+
 def search_kb(
     db: Session,
     *,
     query: str,
     category: str | None = None,
+    platform: str | None = None,
     doc_type: str | None = None,
+    include_general: bool = True,
+    exclude_doc_types: set[str] | None = None,
     top_k: int | None = None,
 ) -> dict[str, Any]:
-    """Hybrid pgvector + BM25 + RRF (K=30) retrieval with automatic BM25-only fallback."""
+    """Hybrid pgvector + BM25 + RRF (K=30) retrieval with strict metadata hard-filtering."""
     settings = get_settings()
     final_k = top_k or settings.rag_final_top_k
     channel_k = settings.rag_top_k_per_channel
     rrf_k = settings.rag_rrf_k
 
+    target_cat = normalize_category(category) if category else None
+    target_plat = normalize_platform(platform) if platform else None
+    db_doc_type = (
+        _SEMANTIC_TO_DB_DOC_TYPE.get(doc_type.strip().lower(), doc_type.strip().lower())
+        if doc_type
+        else None
+    )
+
     stmt = (
-        select(KbChunk, KbDocument.doc_key, KbDocument.title)
+        select(KbChunk, KbDocument.doc_key, KbDocument.title, KbDocument.content_md)
         .join(KbDocument, KbDocument.id == KbChunk.doc_id)
         .where(KbDocument.is_active.is_(True))
     )
-    if category and category != "all":
-        stmt = stmt.where(KbChunk.category.in_([category, "all"]))
-    if doc_type:
-        stmt = stmt.where(KbChunk.doc_type == doc_type)
+    if target_cat and target_cat != "general":
+        allowed_db_cats = [target_cat, "all"] if include_general else [target_cat]
+        stmt = stmt.where(KbChunk.category.in_(allowed_db_cats))
+    if db_doc_type:
+        stmt = stmt.where(KbChunk.doc_type == db_doc_type)
 
-    rows = db.execute(stmt).all()
-    if not rows:
+    raw_rows = db.execute(stmt).all()
+    filtered_rows: list[tuple[KbChunk, str, str, dict[str, str]]] = []
+    for chunk, d_key, d_title, d_body in raw_rows:
+        meta = resolve_kb_metadata(
+            doc_key=d_key,
+            title=d_title,
+            doc_type=chunk.doc_type,
+            category=chunk.category,
+            content_md=d_body or chunk.content,
+        )
+        if _matches_metadata_filters(
+            meta,
+            target_category=target_cat,
+            target_platform=target_plat,
+            target_doc_type=doc_type,
+            include_general=include_general,
+            exclude_doc_types=exclude_doc_types,
+        ):
+            filtered_rows.append((chunk, d_key, d_title, meta))
+
+    if not filtered_rows:
         return {"query": query, "rag_fallback": None, "total": 0, "items": []}
 
-    chunk_map: dict[int, tuple[KbChunk, str, str]] = {
-        row[0].id: (row[0], row[1], row[2]) for row in rows
+    allowed_ids = {row[0].id for row in filtered_rows}
+    chunk_map: dict[int, tuple[KbChunk, str, str, dict[str, str]]] = {
+        row[0].id: row for row in filtered_rows
     }
 
     # 1. BM25 channel
-    corpus_ids = [row[0].id for row in rows]
+    corpus_ids = [row[0].id for row in filtered_rows]
     tokenized_corpus = [
         _tokenize_for_bm25(f"{row[2]} {row[0].section_path or ''} {row[0].content}")
-        for row in rows
+        for row in filtered_rows
     ]
     query_tokens = _tokenize_for_bm25(query)
     bm25_ranks: list[int] = []
@@ -267,22 +457,18 @@ def search_kb(
         if not bm25_ranks:
             bm25_ranks = [cid for cid, _ in scored_pairs[:channel_k]]
 
-    # 2. Vector channel (pgvector cosine distance)
+    # 2. Vector channel (pgvector cosine distance, strictly restricted to allowed_ids)
     vectors, rag_fallback = embed_texts([query])
     vector_ranks: list[int] = []
-    has_stored_embeddings = any(row[0].embedding is not None for row in rows)
+    has_stored_embeddings = any(row[0].embedding is not None for row in filtered_rows)
     if vectors is not None and has_stored_embeddings:
         q_vec = vectors[0]
         vec_stmt = (
             select(KbChunk.id)
-            .join(KbDocument, KbDocument.id == KbChunk.doc_id)
-            .where(KbDocument.is_active.is_(True), KbChunk.embedding.is_not(None))
+            .where(KbChunk.id.in_(allowed_ids), KbChunk.embedding.is_not(None))
+            .order_by(KbChunk.embedding.cosine_distance(q_vec))
+            .limit(channel_k)
         )
-        if category and category != "all":
-            vec_stmt = vec_stmt.where(KbChunk.category.in_([category, "all"]))
-        if doc_type:
-            vec_stmt = vec_stmt.where(KbChunk.doc_type == doc_type)
-        vec_stmt = vec_stmt.order_by(KbChunk.embedding.cosine_distance(q_vec)).limit(channel_k)
         vector_ranks = list(db.scalars(vec_stmt).all())
     elif vectors is not None and not has_stored_embeddings:
         rag_fallback = "bm25_only"
@@ -298,7 +484,7 @@ def search_kb(
     ranked_ids = sorted(rrf_scores.keys(), key=lambda cid: rrf_scores[cid], reverse=True)[:final_k]
     items: list[dict[str, Any]] = []
     for cid in ranked_ids:
-        chunk, doc_key, doc_title = chunk_map[cid]
+        chunk, doc_key, doc_title, meta = chunk_map[cid]
         items.append(
             {
                 "doc_key": doc_key,
@@ -306,7 +492,10 @@ def search_kb(
                 "chunk_id": chunk.id,
                 "section_path": chunk.section_path or "",
                 "doc_type": chunk.doc_type,
+                "semantic_doc_type": meta["doc_type"],
                 "category": chunk.category,
+                "platform": meta["platform"],
+                "metadata": meta,
                 "score": round(rrf_scores[cid], 6),
                 "content": chunk.content,
             }
@@ -318,3 +507,33 @@ def search_kb(
         "total": len(items),
         "items": items,
     }
+
+
+def get_reject_experiences(
+    db: Session,
+    *,
+    category: str | None = None,
+    platform: str | None = None,
+    top_k: int = 3,
+) -> list[dict[str, Any]]:
+    """Extract negative examples (doc_type == 'reject_experience') for prompt injection."""
+    res = search_kb(
+        db,
+        query=f"{category or ''} {platform or ''} reject conflict avoid compliance".strip(),
+        category=category,
+        platform=platform,
+        doc_type="reject_experience",
+        include_general=True,
+        top_k=top_k,
+    )
+    return [
+        {
+            "doc_key": item["doc_key"],
+            "doc_title": item["doc_title"],
+            "category": item["metadata"]["category"],
+            "platform": item["metadata"]["platform"],
+            "doc_type": "reject_experience",
+            "warning_note": item["content"],
+        }
+        for item in res["items"]
+    ]

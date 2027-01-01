@@ -9,7 +9,7 @@ from app.core.errors import AppError
 from app.core.security import seed_default_users
 from app.db.session import get_session_factory
 from app.harness.approval_hash import compute_action_hash, verify_approval_hash_and_drift
-from app.harness.kb_service import search_kb, seed_kb_documents
+from app.harness.kb_service import get_reject_experiences, search_kb, seed_kb_documents
 from app.harness.rules_service import (
     create_compliance_rule,
     delete_compliance_rule,
@@ -213,6 +213,65 @@ def test_kb_search_degrades_to_bm25_when_embedding_key_empty(
             assert res["rag_fallback"] == "bm25_only"
             assert res["total"] >= 1
             assert all("doc_key" in item and "chunk_id" in item for item in res["items"])
+    finally:
+        get_settings.cache_clear()
+
+
+def test_kb_metadata_hard_filtering_no_cross_category_or_platform_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EMBEDDING_API_KEY", " ")
+    get_settings.cache_clear()
+    try:
+        with get_session_factory()() as db:
+            seed_kb_documents(db)
+
+            # 1. Category hard filter: jeans must never recall shapewear/swimwear/intimates
+            jeans_res = search_kb(
+                db,
+                query="size chart compression bodysuit bikini cup waist jeans",
+                category="jeans",
+                doc_type="size_chart",
+                top_k=10,
+            )
+            assert jeans_res["total"] >= 1
+            for item in jeans_res["items"]:
+                assert item["metadata"]["category"] in ("jeans", "general")
+                assert item["metadata"]["category"] not in ("shapewear", "swimwear", "intimates")
+
+            # 2. Platform hard filter: tiktok must never recall meta or shopify docs
+            tiktok_res = search_kb(
+                db,
+                query="compliance meta facebook shopify tiktok video ad policy",
+                platform="tiktok",
+                top_k=10,
+            )
+            assert tiktok_res["total"] >= 1
+            tiktok_keys = {item["doc_key"] for item in tiktok_res["items"]}
+            assert "compliance_meta_2026" not in tiktok_keys
+            assert "shopify_conversion_ops_cc0" not in tiktok_keys
+            for item in tiktok_res["items"]:
+                assert item["metadata"]["platform"] in ("tiktok", "general")
+
+            # 3. Platform hard filter: meta must never recall tiktok or shopify docs
+            meta_res = search_kb(
+                db,
+                query="compliance meta facebook tiktok shopify policy",
+                platform="meta",
+                doc_type="compliance",
+                top_k=10,
+            )
+            assert meta_res["total"] >= 1
+            meta_keys = {item["doc_key"] for item in meta_res["items"]}
+            assert "compliance_meta_2026" in meta_keys
+            assert "compliance_tiktok_2026" not in meta_keys
+            assert "tiktok_shop_video_ops_cc0" not in meta_keys
+
+            # 4. Reject experience negative examples extraction
+            neg_examples = get_reject_experiences(db, category="shapewear", top_k=5)
+            assert len(neg_examples) >= 1
+            assert any(ex["doc_key"] == "exp_shapewear_roll_down_001" for ex in neg_examples)
+            assert all(ex["doc_type"] == "reject_experience" for ex in neg_examples)
     finally:
         get_settings.cache_clear()
 

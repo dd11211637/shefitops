@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy import update
+from sqlalchemy import desc, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -66,6 +66,92 @@ def create_publish_task_for_plan(
     db.add(task)
     db.flush()
     return task
+
+
+def create_idempotent_publish_task(
+    db: Session,
+    *,
+    plan: TaskPlan,
+    product: Product,
+    store: Store,
+    proposed_payload: dict[str, Any],
+    target_channel: str = "shopify_catalog",
+    dedup_key: str | None = None,
+) -> tuple[PublishTask, bool]:
+    """Create a PENDING_CONFIRM publish task idempotently (no duplicates for same anomaly/hash).
+
+    Returns (publish_task, created_flag).
+    """
+    settings = get_settings()
+    active_rule_ver = get_active_rule_version(db)
+    skill_versions = get_enabled_skill_versions(db)
+    now = datetime.now(UTC)
+
+    payload_copy = dict(proposed_payload)
+    if dedup_key:
+        payload_copy.setdefault("dedup_key", dedup_key)
+
+    action_hash = compute_action_hash(
+        sku_code=product.sku_code,
+        store_code=store.store_code,
+        base_listing_version=product.listing_version,
+        active_rule_version=active_rule_ver,
+        skill_versions=skill_versions,
+        target_channel=target_channel,
+        proposed_payload=payload_copy,
+    )
+
+    # 1. Check exact action_hash match among active PENDING_CONFIRM tasks
+    existing_by_hash = db.scalar(
+        select(PublishTask)
+        .where(
+            PublishTask.sku_id == product.id,
+            PublishTask.store_id == store.id,
+            PublishTask.target_channel == target_channel,
+            PublishTask.action_hash == action_hash,
+            PublishTask.status == ApprovalStatus.PENDING_CONFIRM.value,
+            PublishTask.expires_at >= now,
+        )
+        .order_by(desc(PublishTask.id))
+        .limit(1)
+    )
+    if existing_by_hash is not None:
+        return existing_by_hash, False
+
+    # 2. Check dedup_key match among active PENDING_CONFIRM tasks (same patrol anomaly)
+    if dedup_key:
+        pending_tasks = db.scalars(
+            select(PublishTask)
+            .where(
+                PublishTask.sku_id == product.id,
+                PublishTask.store_id == store.id,
+                PublishTask.target_channel == target_channel,
+                PublishTask.status == ApprovalStatus.PENDING_CONFIRM.value,
+                PublishTask.expires_at >= now,
+            )
+            .order_by(desc(PublishTask.id))
+        ).all()
+        for existing in pending_tasks:
+            existing_payload = existing.proposed_payload_json or {}
+            if existing_payload.get("dedup_key") == dedup_key:
+                return existing, False
+
+    task = PublishTask(
+        plan_id=plan.id,
+        store_id=store.id,
+        sku_id=product.id,
+        base_listing_version=product.listing_version,
+        active_rule_version=active_rule_ver,
+        skill_versions_json=skill_versions,
+        target_channel=target_channel,
+        proposed_payload_json=payload_copy,
+        action_hash=action_hash,
+        status=ApprovalStatus.PENDING_CONFIRM.value,
+        expires_at=now + timedelta(hours=settings.approval_ttl_hours),
+    )
+    db.add(task)
+    db.flush()
+    return task, True
 
 
 def approve_publish_task(

@@ -6,7 +6,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
-from app.agents.schemas import AdsPlan, ListingDraft, OpportunityReport
+from app.agents.schemas import AdsPlan, InventoryAlertOutput, ListingDraft, OpportunityReport
 from app.core.config import get_settings
 from app.harness.rules_service import scan_compliance
 
@@ -26,6 +26,8 @@ class GuardrailIssue:
     field: str
     message: str
     suggestion: str = ""
+    rule_code: str = ""
+    matched_text: str = ""
 
     def to_dict(self) -> dict[str, str]:
         return {
@@ -34,6 +36,8 @@ class GuardrailIssue:
             "field": self.field,
             "message": self.message,
             "suggestion": self.suggestion,
+            "rule_code": self.rule_code,
+            "matched_text": self.matched_text,
         }
 
 
@@ -155,6 +159,8 @@ def validate_subagent_output(
                     f"matched '{hit['matched_text']}'"
                 ),
                 suggestion=hit["suggestion"],
+                rule_code=hit["rule_code"],
+                matched_text=hit["matched_text"],
             )
         )
 
@@ -257,7 +263,32 @@ def validate_subagent_output(
                     )
                 )
 
-    # 5. AdsPlan safety checks (stockout/high risk or high return/bad review forbids scale)
+    # 5. InventoryAlertOutput deterministic safety gate check
+    if isinstance(model_obj, InventoryAlertOutput):
+        must_block = (
+            model_obj.risk_level in ("high", "stockout")
+            or inventory_risk_level in ("high", "stockout")
+            or (
+                model_obj.days_of_supply is not None
+                and model_obj.days_of_supply < model_obj.safety_stock_days
+            )
+        )
+        if must_block and not model_obj.block_ads_scale_up:
+            issues.append(
+                GuardrailIssue(
+                    code="INVENTORY_BLOCK_FLAG_MISMATCH",
+                    severity="BLOCK",
+                    field="block_ads_scale_up",
+                    message=(
+                        f"block_ads_scale_up must be true when risk_level='{model_obj.risk_level}' "
+                        f"or days_of_supply ({model_obj.days_of_supply}) < "
+                        f"safety_stock_days ({model_obj.safety_stock_days})"
+                    ),
+                    suggestion="Set block_ads_scale_up=true and recommend capping or pausing ads.",
+                )
+            )
+
+    # 6. AdsPlan safety checks (stockout/high risk or high return/bad review forbids scale)
     if isinstance(model_obj, AdsPlan) and model_obj.recommendation == "scale":
         if inventory_risk_level in ("high", "stockout"):
             issues.append(
@@ -299,9 +330,15 @@ def validate_subagent_output(
 def build_retry_feedback_prompt(issues: list[GuardrailIssue]) -> str:
     lines = [
         "Your previous JSON draft failed deterministic validation. "
-        "Fix EVERY issue below and return ONLY the corrected JSON object:"
+        "Perform a targeted self-correction to fix EVERY violation below and return ONLY "
+        "the corrected JSON object:"
     ]
     for idx, issue in enumerate(issues, start=1):
-        sug = f" | Suggestion: {issue.suggestion}" if issue.suggestion else ""
-        lines.append(f"{idx}. [{issue.code}] field={issue.field}: {issue.message}{sug}")
+        rule_part = f" rule_id={issue.rule_code}" if issue.rule_code else ""
+        term_part = f" matched='{issue.matched_text}'" if issue.matched_text else ""
+        sug = f" | Fix Suggestion: {issue.suggestion}" if issue.suggestion else ""
+        lines.append(
+            f"{idx}. [{issue.code}]{rule_part}{term_part} field={issue.field}: "
+            f"{issue.message}{sug}"
+        )
     return "\n".join(lines)

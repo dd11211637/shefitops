@@ -2,10 +2,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
 from app.core.config import get_settings
+from app.core.enums import ApprovalStatus
 from app.core.security import seed_default_users
-from app.db.models import PatrolAlert, Review
+from app.db.models import PatrolAlert, PublishTask, Review
 from app.db.session import get_session_factory
 from app.evals.run_eval import run_evaluation
+from app.harness.rules_service import seed_compliance_rules
+from app.harness.skill_loader import sync_skills_registry
 from app.main import create_app
 from app.patrol.service import run_patrol_scan, simulate_review_spike
 
@@ -79,3 +82,62 @@ def test_golden_set_evaluation_and_monitor_endpoints() -> None:
     r_ov = client.get("/api/analytics/overview", headers=headers)
     assert r_ov.status_code == 200
     assert "kpis" in r_ov.json()
+
+
+def test_patrol_auto_approval_idempotent_dedup_and_approve_e2e() -> None:
+    with get_session_factory()() as db:
+        seed_default_users(db)
+        sync_skills_registry(db)
+        seed_compliance_rules(db)
+        db.execute(delete(PatrolAlert))
+        db.execute(
+            delete(PublishTask).where(PublishTask.target_channel == "patrol_remediation")
+        )
+        db.commit()
+
+        created_task_ids: list[int] = []
+        try:
+            # 1. Patrol scan detects high-priority anomalies -> creates approvals
+            r1 = run_patrol_scan(db, auto_generate_approval=True)
+            assert r1["alerts_created_count"] >= 1
+            assert r1["approvals_created_count"] >= 1
+            first_approval = r1["approvals_created"][0]
+            task_id = first_approval["publish_task_id"]
+            action_hash = first_approval["action_hash"]
+            assert len(action_hash) == 64
+            assert "before" in first_approval["change_diff"]
+            assert "after" in first_approval["change_diff"]
+            created_task_ids = [a["publish_task_id"] for a in r1["approvals_created"]]
+
+            # 2. Even if patrol alerts table is cleared (cooldown reset), idempotency prevents
+            #    generating duplicate PENDING_CONFIRM approval tasks for the same anomaly!
+            db.execute(delete(PatrolAlert))
+            db.commit()
+            r2 = run_patrol_scan(db, auto_generate_approval=True)
+            assert r2["approvals_created_count"] == 0
+            reused_ids = {
+                a["publish_task_id"]
+                for a in r2["alerts_created"]
+                if a.get("publish_task_id") is not None
+            }
+            assert task_id in reused_ids
+
+            # 3. Admin approves the patrol-generated approval task via REST API
+            app = create_app()
+            client = TestClient(app)
+            headers = _admin_headers(client)
+            r_app = client.post(
+                f"/api/approvals/{task_id}/approve",
+                headers=headers,
+                json={"expected_action_hash": action_hash},
+            )
+            assert r_app.status_code == 200, r_app.text
+            assert r_app.json()["status"] == ApprovalStatus.APPROVED.value
+            assert r_app.json()["apply_result"]["new_listing_version"] >= 2
+        finally:
+            db.execute(delete(PatrolAlert))
+            if created_task_ids:
+                db.execute(
+                    delete(PublishTask).where(PublishTask.id.in_(created_task_ids))
+                )
+            db.commit()

@@ -22,6 +22,7 @@ def run_ads_diagnosis_agent(
     research_brief: dict[str, Any],
     listing_draft: dict[str, Any] | None = None,
     creative_pack: dict[str, Any] | None = None,
+    inventory_alert: dict[str, Any] | None = None,
     window_days: int = 7,
     goal_text: str = "Diagnose ads ROAS/returns/stock and propose channel budget & stop-loss plan",
     allowed_store_ids: list[int] | None = None,
@@ -98,10 +99,20 @@ def run_ads_diagnosis_agent(
         },
         "ads_performance": ads_perf,
         "inventory": inventory,
+        "inventory_alert": inventory_alert,
         "kb_references": [
             {"doc_key": item["doc_key"], "content": item["content"]} for item in kb_res["items"]
         ],
     }
+
+    effective_risk = str(
+        (inventory_alert or {}).get("risk_level") or inventory["inventory_risk_level"]
+    )
+    if (inventory_alert or {}).get("block_ads_scale_up") is True and effective_risk not in (
+        "high",
+        "stockout",
+    ):
+        effective_risk = "high"
 
     return run_structured_subagent(
         db,
@@ -112,7 +123,7 @@ def run_ads_diagnosis_agent(
         tool_calls=tool_calls,
         category=product.category,
         platform="all",
-        inventory_risk_level=str(inventory["inventory_risk_level"]),
+        inventory_risk_level=effective_risk,
         return_rate_pct=inventory.get("return_rate_pct")
         or ads_perf["summary_7d"].get("return_rate_7d_pct"),
         bad_review_rate_pct=research_brief.get("bad_review_rate_pct")

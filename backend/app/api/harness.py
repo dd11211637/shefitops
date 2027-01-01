@@ -55,7 +55,8 @@ class KbDocUpdateRequest(BaseModel):
 class KbSearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=500)
     category: CategoryOrAll | None = None
-    doc_type: DocType | None = None
+    platform: str | None = Field(default=None, max_length=32)
+    doc_type: str | None = Field(default=None, max_length=32)
     top_k: int = Field(default=5, ge=1, le=20)
 
 
@@ -258,7 +259,8 @@ def search_kb_endpoint(
         db,
         query=payload.query,
         category=payload.category.value if payload.category else None,
-        doc_type=payload.doc_type.value if payload.doc_type else None,
+        platform=payload.platform,
+        doc_type=payload.doc_type,
         top_k=payload.top_k,
     )
 

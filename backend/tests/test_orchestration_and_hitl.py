@@ -6,7 +6,11 @@ from typing import Any
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.agents.conflict_checker import detect_cross_artifact_conflicts
+from app.agents.conflict_checker import (
+    CONFLICT_PRIORITY_MATRIX,
+    arbitrate_conflicts,
+    detect_cross_artifact_conflicts,
+)
 from app.agents.orchestrator import create_and_run_plan, resume_plan
 from app.core.config import get_settings
 from app.core.enums import ApprovalStatus, ErrorCode, PlanMode, PlanStatus, StepStatus
@@ -29,8 +33,10 @@ class _ScriptedLLM(LLMClient):
         super().__init__(client=None)
         self._payloads = list(payloads)
         self.call_count = 0
+        self.calls: list[list[dict[str, str]]] = []
 
     def chat_completion(self, messages: list[dict[str, str]], **kwargs: Any) -> LLMResponse:
+        self.calls.append(list(messages))
         idx = min(self.call_count, len(self._payloads) - 1)
         self.call_count += 1
         return LLMResponse(
@@ -389,3 +395,135 @@ def test_rule_version_drift_returns_409_and_reject_promotes_experience() -> None
         with get_session_factory()() as db:
             delete_compliance_rule(db, rule_id=tmp_rule.id)
             db.commit()
+
+
+def test_conflict_priority_matrix_inventory_over_ads_scale_up() -> None:
+    assert (
+        CONFLICT_PRIORITY_MATRIX["inventory"]
+        < CONFLICT_PRIORITY_MATRIX["compliance"]
+        < CONFLICT_PRIORITY_MATRIX["margin"]
+        < CONFLICT_PRIORITY_MATRIX["ads_growth"]
+    )
+    with get_session_factory()() as db:
+        seed_compliance_rules(db)
+        inv_out = {
+            "sku": "SW-SHAPE-001",
+            "days_of_supply": 2.9,
+            "safety_stock_days": 14.0,
+            "risk_level": "high",
+            "recommended_action": "Block ads scale-up and reduce daily budget.",
+            "block_ads_scale_up": True,
+            "evidence": {"stock_qty": 18, "days_of_supply": 2.9},
+        }
+        conflicts = detect_cross_artifact_conflicts(
+            db,
+            category="shapewear",
+            research_output=_brief(),
+            listing_output=_listing(fit_stance="size_up"),
+            creative_output=_creative(fit_stance="true_to_size"),
+            ads_output=_ads(recommendation="scale"),
+            inventory_output=inv_out,
+            return_rate_pct=30.5,
+        )
+        assert len(conflicts) >= 3
+        # Strictly ordered by priority rank: inventory (1) -> compliance (2) -> margin (3)
+        ranks = [c.priority_rank for c in conflicts]
+        assert ranks == sorted(ranks)
+        assert conflicts[0].conflict_code == "INVENTORY_VS_ADS_CONFLICT"
+        assert conflicts[0].priority_domain == "inventory"
+        assert conflicts[0].priority_rank == 1
+        assert len(conflicts[0].compromise_plan) >= 2
+        assert any("提价" in opt or "预算" in opt for opt in conflicts[0].compromise_plan)
+
+        arb = arbitrate_conflicts(conflicts)
+        assert arb["has_conflicts"] is True
+        assert arb["winning_priority_domain"] == "inventory"
+        assert "ads_diagnosis" in arb["blocked_steps"]
+        assert "inventory_alert" in arb["blocked_steps"]
+
+
+def test_orchestrator_inventory_alert_gates_ads_scale_up() -> None:
+    init_checkpointer_tables()
+    with get_session_factory()() as db:
+        sync_skills_registry(db)
+        seed_compliance_rules(db)
+
+        # Patrol partial targeting ads_diagnosis automatically activates inventory_alert
+        scale_ads = _ads(recommendation="scale")
+        clients = {
+            "product_research": _ScriptedLLM([_brief()]),
+            "ads_diagnosis": _ScriptedLLM([scale_ads, scale_ads, scale_ads]),
+        }
+        detail = create_and_run_plan(
+            db,
+            sku_identifier="SW-SHAPE-001",
+            plan_mode=PlanMode.PATROL_PARTIAL,
+            target_steps=["ads_diagnosis"],
+            llm_clients=clients,
+        )
+        steps_by_key = {s["step_key"]: s for s in detail["steps"]}
+        assert steps_by_key["inventory_alert"]["status"] == StepStatus.SUCCEEDED.value
+        assert steps_by_key["inventory_alert"]["output_json"]["block_ads_scale_up"] is True
+        # Ads scale-up is blocked by inventory risk -> escalates to NEEDS_HUMAN
+        assert steps_by_key["ads_diagnosis"]["status"] == StepStatus.NEEDS_HUMAN.value
+        assert detail["status"] == PlanStatus.NEEDS_HUMAN.value
+        assert len(detail["publish_tasks"]) == 0
+
+
+def test_product_brief_strict_chain_passes_verified_listing_to_creative_pack() -> None:
+    init_checkpointer_tables()
+    with get_session_factory()() as db:
+        sync_skills_registry(db)
+        seed_compliance_rules(db)
+
+        verified_title = "SculptCore Verified Grip-Hem Bodysuit for All-Day Comfort"
+        creative_spy = _ScriptedLLM([_creative(fit_stance="size_up")])
+        clients = {
+            "product_research": _ScriptedLLM([_brief()]),
+            "listing_optimize": _ScriptedLLM(
+                [_listing(fit_stance="size_up", title=verified_title)]
+            ),
+            "creative_pack": creative_spy,
+            "ads_diagnosis": _ScriptedLLM([_ads(recommendation="hold")]),
+        }
+
+        detail = create_and_run_plan(
+            db,
+            sku_identifier="SW-SHAPE-001",
+            plan_mode=PlanMode.NEW_LAUNCH,
+            llm_clients=clients,
+            strict_brief_chain=True,
+        )
+        assert detail["status"] == PlanStatus.AWAITING_APPROVAL.value
+        brief_out = detail["final_summary_json"]["product_brief"]
+        assert brief_out is not None
+        assert brief_out["target_category"] == "shapewear"
+        assert "roll_down" in brief_out["core_pain_points"]
+        assert len(brief_out["compliance_constraints"]) >= 1
+        assert brief_out["verified_listing_copy"]["title"] == verified_title
+
+        # CreativePack MUST have received the Guardrails-verified listing copy in its prompt
+        assert creative_spy.call_count == 1
+        creative_user_prompt = creative_spy.calls[0][1]["content"]
+        assert verified_title in creative_user_prompt
+        assert "verified_listing_copy" in creative_user_prompt
+
+        # When listing_optimize fails in strict_brief_chain, creative_pack is paused (0 calls)
+        bad_listing = _listing(title="Guaranteed 2 sizes smaller b.u.r.n f.a.t bodysuit")
+        creative_blocked_spy = _ScriptedLLM([_creative(fit_stance="size_up")])
+        detail_blocked = create_and_run_plan(
+            db,
+            sku_identifier="SW-SHAPE-001",
+            plan_mode=PlanMode.NEW_LAUNCH,
+            llm_clients={
+                "product_research": _ScriptedLLM([_brief()]),
+                "listing_optimize": _ScriptedLLM([bad_listing, bad_listing, bad_listing]),
+                "creative_pack": creative_blocked_spy,
+                "ads_diagnosis": _ScriptedLLM([_ads(recommendation="hold")]),
+            },
+            strict_brief_chain=True,
+        )
+        steps_map = {s["step_key"]: s for s in detail_blocked["steps"]}
+        assert steps_map["listing_optimize"]["status"] == StepStatus.NEEDS_HUMAN.value
+        assert steps_map["creative_pack"]["status"] == StepStatus.PAUSED_BY_DEPENDENCY.value
+        assert creative_blocked_spy.call_count == 0

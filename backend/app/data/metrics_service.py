@@ -64,6 +64,117 @@ def compute_inventory_risk_level(
     return "low", sorted(low_sizes)
 
 
+def assess_inventory_risk(
+    *,
+    sku_code: str,
+    stock_qty: int,
+    size_stock_json: dict[str, Any],
+    days_of_supply: float | None,
+    safety_stock_days: float = 14.0,
+    orders_7d: int = 0,
+    return_rate_7d_pct: float | None = None,
+) -> dict[str, Any]:
+    """Deterministic safety-stock & stockout risk assessment aligned with inventory_alert SKILL."""
+    core_sizes = ("S", "M", "L")
+    zero_core_sizes = sorted(
+        sz
+        for sz in core_sizes
+        if isinstance(size_stock_json.get(sz), (int, float)) and size_stock_json.get(sz) == 0
+    )
+    low_stock_sizes = sorted(
+        sz
+        for sz, qty in size_stock_json.items()
+        if isinstance(qty, (int, float)) and qty <= 5
+    )
+    core_under_ten = sorted(
+        sz
+        for sz in core_sizes
+        if isinstance(size_stock_json.get(sz), (int, float)) and size_stock_json.get(sz, 999) < 10
+    )
+
+    dos_status = "ok" if days_of_supply is not None else "no_recent_sales"
+    high_return = return_rate_7d_pct is not None and return_rate_7d_pct >= 20.0
+
+    if stock_qty == 0 or len(zero_core_sizes) >= 2 or (zero_core_sizes and stock_qty <= 15):
+        risk_level = "stockout"
+    elif (
+        (days_of_supply is not None and days_of_supply < safety_stock_days)
+        or bool(zero_core_sizes)
+        or (bool(core_under_ten) and high_return)
+    ):
+        risk_level = "high"
+    elif (days_of_supply is not None and days_of_supply <= 28.0) or stock_qty < 50:
+        risk_level = "medium"
+    else:
+        risk_level = "low"
+
+    block_ads_scale_up = risk_level in ("high", "stockout") or (
+        days_of_supply is not None and days_of_supply < safety_stock_days
+    )
+
+    compromise_options: list[str] = []
+    if risk_level == "stockout":
+        recommended_action = (
+            "URGENT: Pause ads scale-up immediately, cap or pause paid spend, "
+            "and trigger emergency restock for stockout core sizes."
+        )
+        compromise_options = [
+            "立即暂停广告放量并将投放降级为 pause/hold，防止无效流量浪费",
+            "对紧缺核心尺码（S/M/L）加急补货并同步标注预售或到货提醒",
+            "若仍有余码可售，小幅提价 5%-10% 控制流速并仅保留高意向再营销",
+        ]
+    elif block_ads_scale_up:
+        recommended_action = (
+            "BLOCK ADS SCALE-UP: Cap or reduce daily ad budget by 30%-50%, "
+            "consider a 5%-8% price increase to slow sell-through, and schedule replenishment."
+        )
+        compromise_options = [
+            "强制拦截广告扩量，将投放建议降级为 hold 或保守测试",
+            "将当前广告日预算下调 30%-50%，延长剩余库存可售天数至安全线以上",
+            "小幅提价 5%-8% 控制日销流速，同时发起补货采购单",
+        ]
+    elif dos_status == "no_recent_sales":
+        recommended_action = (
+            "No recent 7d sales velocity; keep conservative budget observation "
+            "and verify listing/traffic health before scaling."
+        )
+    elif risk_level == "medium":
+        recommended_action = (
+            "Monitor daily sell-through velocity and prepare standard replenishment "
+            "before days_of_supply drops below safety threshold."
+        )
+    else:
+        recommended_action = (
+            "Inventory level is healthy above safety stock days; normal ads scaling is permitted."
+        )
+
+    avg_daily_units = round(orders_7d / 7.0, 2) if orders_7d > 0 else 0.0
+    return {
+        "sku": sku_code,
+        "days_of_supply": days_of_supply,
+        "days_of_supply_status": dos_status,
+        "safety_stock_days": float(safety_stock_days),
+        "risk_level": risk_level,
+        "block_ads_scale_up": block_ads_scale_up,
+        "recommended_action": recommended_action,
+        "compromise_options": compromise_options,
+        "stockout_sizes": zero_core_sizes,
+        "low_stock_sizes": low_stock_sizes,
+        "evidence": {
+            "stock_qty": int(stock_qty),
+            "avg_daily_units_7d": avg_daily_units,
+            "orders_7d": int(orders_7d),
+            "days_of_supply": days_of_supply,
+            "days_of_supply_status": dos_status,
+            "safety_stock_days": float(safety_stock_days),
+            "size_stock_json": dict(size_stock_json or {}),
+            "zero_core_sizes": zero_core_sizes,
+            "low_stock_sizes": low_stock_sizes,
+            "return_rate_7d_pct": return_rate_7d_pct,
+        },
+    }
+
+
 def resolve_product(db: Session, sku_identifier: str | int) -> Product | None:
     if isinstance(sku_identifier, int) or str(sku_identifier).isdigit():
         return db.get(Product, int(sku_identifier))

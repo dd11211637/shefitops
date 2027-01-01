@@ -6,10 +6,12 @@ from typing import Any
 from app.agents.subagents import (
     run_ads_diagnosis_agent,
     run_creative_pack_agent,
+    run_inventory_alert_agent,
     run_listing_optimize_agent,
     run_product_research_agent,
 )
 from app.core.enums import StepStatus
+from app.data.metrics_service import assess_inventory_risk
 from app.db.session import get_session_factory
 from app.harness.llm_client import LLMClient, LLMResponse
 from app.harness.rules_service import seed_compliance_rules
@@ -351,3 +353,172 @@ def test_creative_pack_and_ads_diagnosis_guardrails() -> None:
         assert res_04.retry_count == 2
         assert res_04.output_json is not None
         assert res_04.output_json["recommendation"] == "hold"
+
+
+def test_inventory_alert_deterministic_and_llm_guardrail_retry() -> None:
+    # 1. Deterministic risk calculation checks
+    healthy = assess_inventory_risk(
+        sku_code="SW-TEST-OK",
+        stock_qty=300,
+        size_stock_json={"S": 100, "M": 100, "L": 100},
+        days_of_supply=40.0,
+        safety_stock_days=14.0,
+        orders_7d=52,
+    )
+    assert healthy["risk_level"] == "low"
+    assert healthy["block_ads_scale_up"] is False
+
+    low_dos = assess_inventory_risk(
+        sku_code="SW-TEST-LOW",
+        stock_qty=40,
+        size_stock_json={"S": 15, "M": 12, "L": 13},
+        days_of_supply=6.5,
+        safety_stock_days=14.0,
+        orders_7d=43,
+    )
+    assert low_dos["risk_level"] == "high"
+    assert low_dos["block_ads_scale_up"] is True
+    assert len(low_dos["compromise_options"]) >= 2
+
+    stockout = assess_inventory_risk(
+        sku_code="SW-TEST-OUT",
+        stock_qty=10,
+        size_stock_json={"S": 10, "M": 0, "L": 0},
+        days_of_supply=2.0,
+        safety_stock_days=14.0,
+        orders_7d=35,
+    )
+    assert stockout["risk_level"] == "stockout"
+    assert stockout["block_ads_scale_up"] is True
+    assert set(stockout["stockout_sizes"]) == {"L", "M"}
+
+    # 2. Subagent deterministic mode & LLM mode with guardrail retry
+    with get_session_factory()() as db:
+        sync_skills_registry(db)
+        seed_compliance_rules(db)
+
+        det_res = run_inventory_alert_agent(
+            db,
+            sku_identifier="SW-SHAPE-001",
+            deterministic_only=True,
+        )
+        assert det_res.status == StepStatus.SUCCEEDED.value
+        assert det_res.output_json is not None
+        assert det_res.output_json["sku"] == "SW-SHAPE-001"
+        assert det_res.output_json["risk_level"] in ("high", "stockout")
+        assert det_res.output_json["block_ads_scale_up"] is True
+        assert "stock_qty" in det_res.output_json["evidence"]
+
+        # LLM first returns block_ads_scale_up=False on high risk -> guardrail forces retry
+        bad_inv = {
+            "sku": "SW-SHAPE-001",
+            "days_of_supply": 2.9,
+            "safety_stock_days": 14.0,
+            "risk_level": "high",
+            "recommended_action": "Continue scaling ads aggressively.",
+            "block_ads_scale_up": False,
+            "stockout_sizes": [],
+            "low_stock_sizes": ["M", "L"],
+            "evidence": {"stock_qty": 18, "days_of_supply": 2.9},
+        }
+        good_inv = dict(bad_inv)
+        good_inv["block_ads_scale_up"] = True
+        good_inv["recommended_action"] = "Block ads scale-up and restock M/L immediately."
+
+        llm_res = run_inventory_alert_agent(
+            db,
+            sku_identifier="SW-SHAPE-001",
+            llm_client=_MockLLMClient([bad_inv, good_inv]),
+        )
+        assert llm_res.status == StepStatus.SUCCEEDED.value
+        assert llm_res.retry_count == 1
+        assert llm_res.output_json is not None
+        assert llm_res.output_json["block_ads_scale_up"] is True
+        assert any(
+            i["code"] == "INVENTORY_BLOCK_FLAG_MISMATCH"
+            for i in llm_res.validation_history_json[0]["issues"]
+        )
+
+
+def test_self_correction_loop_converges_and_degrades_gracefully() -> None:
+    with get_session_factory()() as db:
+        sync_skills_registry(db)
+        seed_compliance_rules(db)
+
+        # A. Listing self-correction converges in 2 retries (violations decrease: >=2 -> 1 -> 0)
+        draft_1 = _valid_listing_draft(
+            title="Guaranteed 2 sizes smaller bodysuit that helps b.u.r.n f.a.t fast"
+        )
+        draft_2 = _valid_listing_draft(
+            title="Seamless bodysuit that helps b.u.r.n f.a.t while sitting"
+        )
+        draft_3 = _valid_listing_draft()
+        mock_listing_llm = _MockLLMClient([draft_1, draft_2, draft_3])
+
+        res_listing = run_listing_optimize_agent(
+            db,
+            sku_identifier="SW-SHAPE-001",
+            research_brief=_sample_research_brief(),
+            platform="tiktok",
+            max_retries=2,
+            llm_client=mock_listing_llm,
+        )
+        assert res_listing.status == StepStatus.SUCCEEDED.value
+        assert res_listing.review_status == "passed"
+        assert res_listing.retry_count == 2
+        assert len(res_listing.violation_convergence) == 3
+        assert res_listing.violation_convergence[0]["violation_count"] >= 2
+        assert res_listing.violation_convergence[1]["violation_count"] == 1
+        assert res_listing.violation_convergence[2]["violation_count"] == 0
+        assert res_listing.violation_convergence[2]["passed"] is True
+        # Verify targeted feedback prompt contained rule_id and matched forbidden text
+        retry_feedback_msg = mock_listing_llm.calls[1][-1]["content"]
+        assert "rule_id=COMP-BLOCK-001" in retry_feedback_msg
+        assert "b.u.r.n f.a.t" in retry_feedback_msg
+        # Verify negative_examples (避坑指南) were injected into initial prompt
+        initial_user_msg = mock_listing_llm.calls[0][1]["content"]
+        assert "negative_examples" in initial_user_msg
+
+        # B. CreativePack exhausts max_retries=2 -> graceful degradation to needs_human_review
+        bad_creative = {
+            "ad_headline_a": "Stop pinching belly rolls and b.u.r.n f.a.t",
+            "ad_headline_b": "Smooth All-Day Bodysuit Comfort",
+            "tiktok_script": {
+                "hook_3s": "Does your bodysuit roll down when you sit?",
+                "scenes": [
+                    {
+                        "sec": "0-3s",
+                        "visual": "Model sits comfortably",
+                        "voiceover": "No more adjusting your waistband all day.",
+                    },
+                    {
+                        "sec": "4-12s",
+                        "visual": "Close-up of grip trim",
+                        "voiceover": "Between sizes? Size up for comfort.",
+                    },
+                ],
+                "cta": "Check our US size chart today.",
+            },
+            "fit_stance": "size_up",
+            "main_image_prompt": {
+                "subject": "Confident woman wearing seamless bodysuit",
+                "lighting": "Soft natural daylight",
+                "callout_badges": ["Interior Silicone Grip"],
+                "negative_prompt": "before and after weight loss",
+            },
+        }
+        mock_creative_llm = _MockLLMClient([bad_creative, bad_creative, bad_creative])
+        res_creative = run_creative_pack_agent(
+            db,
+            sku_identifier="SW-SHAPE-001",
+            research_brief=_sample_research_brief(),
+            platform="meta",
+            max_retries=2,
+            llm_client=mock_creative_llm,
+        )
+        assert res_creative.status == StepStatus.NEEDS_HUMAN.value
+        assert res_creative.review_status == "needs_human_review"
+        assert res_creative.output_json is None
+        assert res_creative.retry_count == 2
+        assert len(res_creative.final_violations) >= 1
+        assert all("rule_code" in v for v in res_creative.final_violations)

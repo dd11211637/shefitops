@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -8,6 +8,37 @@ InventoryRiskLevel = Literal["low", "medium", "high", "stockout"]
 FitGuidanceHint = Literal["size_up", "true_to_size", "size_down", "unknown"]
 FitStance = Literal["size_up", "true_to_size", "size_down", "unspecified"]
 AdsRecommendation = Literal["scale", "test_cautious", "hold", "pause"]
+
+
+# ---------------------------------------------------------------------
+# Inventory Alert -> InventoryAlertOutput
+# ---------------------------------------------------------------------
+class InventoryAlertOutput(BaseModel):
+    sku: str = Field(min_length=2, max_length=64)
+    days_of_supply: float | None = Field(default=None, ge=0.0)
+    safety_stock_days: float = Field(default=14.0, ge=1.0)
+    risk_level: InventoryRiskLevel
+    recommended_action: str = Field(min_length=3, max_length=500)
+    block_ads_scale_up: bool
+    stockout_sizes: list[str] = Field(default_factory=list)
+    low_stock_sizes: list[str] = Field(default_factory=list)
+    evidence: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------
+# Shared Cross-Agent Context -> ProductBrief
+# ---------------------------------------------------------------------
+class ProductBrief(BaseModel):
+    sku_code: str = Field(min_length=2, max_length=64)
+    target_category: str = Field(min_length=2, max_length=32)
+    target_platform: str = Field(default="shopify", min_length=2, max_length=32)
+    core_pain_points: list[str] = Field(default_factory=list)
+    differentiated_selling_points: list[str] = Field(default_factory=list)
+    compliance_constraints: list[str] = Field(default_factory=list)
+    fit_guidance_hint: FitGuidanceHint = "unknown"
+    inventory_risk_level: InventoryRiskLevel = "low"
+    insufficient_evidence: bool = False
+    verified_listing_copy: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------

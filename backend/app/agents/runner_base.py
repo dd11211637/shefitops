@@ -36,6 +36,9 @@ class SubAgentResult:
     rag_fallback: str | None = None
     error_reason: str | None = None
     warns: list[dict[str, Any]] = field(default_factory=list)
+    review_status: str | None = None
+    violation_convergence: list[dict[str, Any]] = field(default_factory=list)
+    final_violations: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -43,9 +46,12 @@ class SubAgentResult:
             "skill_key": self.skill_key,
             "skill_version": self.skill_version,
             "status": self.status,
+            "review_status": self.review_status,
             "output_json": self.output_json,
             "first_attempt_json": self.first_attempt_json,
             "validation_history_json": self.validation_history_json,
+            "violation_convergence": self.violation_convergence,
+            "final_violations": self.final_violations,
             "tool_calls_json": self.tool_calls_json,
             "model": self.model,
             "prompt_tokens": self.prompt_tokens,
@@ -83,6 +89,7 @@ def run_structured_subagent(
     sku_id: int | None = None,
     created_by: int | None = None,
     extra_instructions: str | None = None,
+    max_retries: int | None = None,
 ) -> SubAgentResult:
     """Common subagent execution shell with dynamic Skill loading & targeted Guardrails retry."""
     settings = get_settings()
@@ -114,9 +121,13 @@ def run_structured_subagent(
         },
     ]
 
-    max_business_retries = settings.llm_max_business_retries
+    max_business_retries = (
+        max(0, int(max_retries)) if max_retries is not None else settings.llm_max_business_retries
+    )
     first_attempt_json: dict[str, Any] | None = None
     validation_history: list[dict[str, Any]] = []
+    violation_convergence: list[dict[str, Any]] = []
+    last_issues_dicts: list[dict[str, Any]] = []
     total_prompt_tokens = 0
     total_completion_tokens = 0
     total_cost_usd = Decimal("0")
@@ -125,18 +136,68 @@ def run_structured_subagent(
     last_issues_summary = ""
 
     for attempt in range(max_business_retries + 1):
-        resp = client.chat_completion(
-            messages=messages,
-            response_format={"type": "json_object"},
-            db=db,
-            plan_id=plan_id,
-            step_id=step_id,
-            store_id=store_id,
-            sku_id=sku_id,
-            run_scope=agent_name,
-            rag_fallback=rag_fallback,
-            created_by=created_by,
-        )
+        try:
+            resp = client.chat_completion(
+                messages=messages,
+                response_format={"type": "json_object"},
+                db=db,
+                plan_id=plan_id,
+                step_id=step_id,
+                store_id=store_id,
+                sku_id=sku_id,
+                run_scope=agent_name,
+                rag_fallback=rag_fallback,
+                created_by=created_by,
+            )
+        except Exception as exc:
+            err_issue = {
+                "code": "LLM_CALL_ERROR",
+                "severity": "BLOCK",
+                "field": "root",
+                "message": str(exc),
+                "suggestion": "Retry or escalate for human review.",
+                "rule_code": "",
+                "matched_text": "",
+            }
+            validation_history.append(
+                {
+                    "attempt": attempt + 1,
+                    "passed": False,
+                    "issues": [err_issue],
+                    "warns": [],
+                }
+            )
+            violation_convergence.append(
+                {
+                    "attempt": attempt + 1,
+                    "violation_count": 1,
+                    "rule_codes": ["LLM_CALL_ERROR"],
+                    "matched_terms": [],
+                    "passed": False,
+                }
+            )
+            return SubAgentResult(
+                agent_name=agent_name,
+                skill_key=loaded_skill.skill_key,
+                skill_version=loaded_skill.version,
+                status=StepStatus.NEEDS_HUMAN.value,
+                review_status="needs_human_review",
+                output_json=None,
+                first_attempt_json=first_attempt_json,
+                validation_history_json=validation_history,
+                violation_convergence=violation_convergence,
+                final_violations=[err_issue],
+                tool_calls_json=tool_calls,
+                model=last_model,
+                prompt_tokens=total_prompt_tokens,
+                completion_tokens=total_completion_tokens,
+                cost_usd=total_cost_usd,
+                latency_ms=total_latency_ms,
+                retry_count=attempt,
+                rag_fallback=rag_fallback,
+                error_reason=f"LLM execution failed on attempt {attempt + 1}: {exc}",
+            )
+
         last_model = resp.model
         total_prompt_tokens += resp.prompt_tokens
         total_completion_tokens += resp.completion_tokens
@@ -163,12 +224,27 @@ def run_structured_subagent(
             bad_review_rate_pct=bad_review_rate_pct,
         )
 
+        issue_dicts = [iss.to_dict() for iss in guard.issues]
+        last_issues_dicts = issue_dicts
         validation_history.append(
             {
                 "attempt": attempt + 1,
                 "passed": guard.passed,
-                "issues": [iss.to_dict() for iss in guard.issues],
+                "issues": issue_dicts,
                 "warns": guard.warns,
+            }
+        )
+        violation_convergence.append(
+            {
+                "attempt": attempt + 1,
+                "violation_count": len(guard.issues),
+                "rule_codes": [
+                    iss.rule_code or iss.code for iss in guard.issues
+                ],
+                "matched_terms": [
+                    iss.matched_text for iss in guard.issues if iss.matched_text
+                ],
+                "passed": guard.passed,
             }
         )
 
@@ -178,9 +254,12 @@ def run_structured_subagent(
                 skill_key=loaded_skill.skill_key,
                 skill_version=loaded_skill.version,
                 status=StepStatus.SUCCEEDED.value,
+                review_status="passed",
                 output_json=guard.parsed_payload,
                 first_attempt_json=first_attempt_json,
                 validation_history_json=validation_history,
+                violation_convergence=violation_convergence,
+                final_violations=[],
                 tool_calls_json=tool_calls,
                 model=last_model,
                 prompt_tokens=total_prompt_tokens,
@@ -202,9 +281,12 @@ def run_structured_subagent(
         skill_key=loaded_skill.skill_key,
         skill_version=loaded_skill.version,
         status=StepStatus.NEEDS_HUMAN.value,
+        review_status="needs_human_review",
         output_json=None,
         first_attempt_json=first_attempt_json,
         validation_history_json=validation_history,
+        violation_convergence=violation_convergence,
+        final_violations=last_issues_dicts,
         tool_calls_json=tool_calls,
         model=last_model,
         prompt_tokens=total_prompt_tokens,

@@ -25,6 +25,7 @@ router = APIRouter(prefix="/api", tags=["patrol-monitor-evals"])
 
 class PatrolTriggerRequest(BaseModel):
     trigger_partial_agent: bool = False
+    auto_generate_approval: bool = False
 
 
 class SimulateSpikeRequest(BaseModel):
@@ -42,6 +43,7 @@ def trigger_patrol_run(
     res = run_patrol_scan(
         db,
         trigger_partial_agent=payload.trigger_partial_agent,
+        auto_generate_approval=payload.auto_generate_approval,
         actor_id=admin.id,
     )
     write_audit_log(

@@ -7,21 +7,30 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
 
+from app.agents.conflict_checker import arbitrate_conflicts, detect_cross_artifact_conflicts
 from app.agents.orchestrator import create_and_run_plan
+from app.agents.subagents import run_ads_diagnosis_agent, run_inventory_alert_agent
 from app.core.config import get_settings
 from app.core.enums import (
     EtlDataDomain,
     PatrolAlertStatus,
     PatrolAlertType,
     PlanMode,
+    PlanStatus,
+    StepStatus,
     TriggerSource,
 )
 from app.data.connectors.base import ConnectorBatch
 from app.data.connectors.public_intel import sync_public_market_signals
 from app.data.etl import run_etl_batch
-from app.data.metrics_service import get_sku_pain_points, resolve_product
-from app.db.models import PatrolAlert, Product
+from app.data.metrics_service import (
+    assess_inventory_risk,
+    get_sku_pain_points,
+    resolve_product,
+)
+from app.db.models import PatrolAlert, Product, Store, TaskPlan
 from app.db.session import get_session_factory
+from app.harness.approval_service import create_idempotent_publish_task
 from app.harness.llm_client import LLMClient
 
 logger = logging.getLogger(__name__)
@@ -46,10 +55,221 @@ def _in_cooldown(db: Session, sku_id: int, trigger_key: str, cooldown_hours: int
     return recent is not None
 
 
+def _diagnose_and_create_patrol_approval(
+    db: Session,
+    *,
+    product: Product,
+    store: Store,
+    alert_type: PatrolAlertType,
+    trigger_key: str,
+    snapshot: dict[str, Any],
+    actor_id: int | None = None,
+    llm_clients: dict[str, LLMClient] | None = None,
+) -> dict[str, Any] | None:
+    """Run inventory_alert + ads_diagnosis + conflict_checker and create idempotent approval."""
+    inv_client = (llm_clients or {}).get("inventory_alert")
+    ads_client = (llm_clients or {}).get("ads_diagnosis")
+
+    inv_res = run_inventory_alert_agent(
+        db,
+        sku_identifier=product.id,
+        llm_client=inv_client,
+        deterministic_only=(inv_client is None),
+        created_by=actor_id,
+    )
+    inv_out = inv_res.output_json or {}
+
+    spend_7d = float(snapshot.get("spend_7d") or 0.0)
+    roas_7d = snapshot.get("roas_7d")
+    dos = inv_out.get("days_of_supply")
+    current_daily_spend = round(spend_7d / 7.0, 2) if spend_7d > 0 else 50.0
+    current_price = float(product.price_usd)
+
+    ads_out: dict[str, Any] | None = None
+    if ads_client is not None:
+        ads_res = run_ads_diagnosis_agent(
+            db,
+            sku_identifier=product.id,
+            research_brief={
+                "sku_code": product.sku_code,
+                "inventory_risk_level": inv_out.get("risk_level", "low"),
+                "bad_review_rate_pct": snapshot.get("bad_review_rate_7d_pct"),
+            },
+            inventory_alert=inv_out,
+            window_days=7,
+            goal_text=f"Patrol auto-diagnosis ({alert_type.value}) for {product.sku_code}",
+            llm_client=ads_client,
+            created_by=actor_id,
+        )
+        if ads_res.status == StepStatus.SUCCEEDED.value and ads_res.output_json:
+            ads_out = dict(ads_res.output_json)
+
+    if ads_out is None:
+        # Deterministic remediation plan when no LLM client is injected
+        if inv_out.get("risk_level") == "stockout" or (roas_7d is not None and roas_7d < 0.8):
+            rec = "pause"
+            proposed_budget = 0.0
+        elif inv_out.get("block_ads_scale_up") or (roas_7d is not None and roas_7d < 1.2):
+            rec = "hold"
+            proposed_budget = round(max(10.0, current_daily_spend * 0.6), 2)
+        else:
+            rec = "test_cautious"
+            proposed_budget = round(max(15.0, current_daily_spend * 0.8), 2)
+        ads_out = {
+            "recommendation": rec,
+            "daily_budget_usd": proposed_budget,
+            "channel_allocations": (
+                []
+                if rec == "pause"
+                else [
+                    {
+                        "ad_platform": "meta_ads",
+                        "share_pct": 60.0,
+                        "objective": "High-intent retargeting",
+                    },
+                    {
+                        "ad_platform": "tiktok_ads",
+                        "share_pct": 40.0,
+                        "objective": "Controlled fit-education test",
+                    },
+                ]
+            ),
+            "stop_loss_rules": [
+                "Pause campaign if 3-day ROAS < 1.2 or ACOS > 83%",
+                "Block scale-up until days_of_supply >= 14 days",
+            ],
+            "cited_metrics": {
+                "roas": roas_7d,
+                "return_rate_pct": inv_out.get("evidence", {}).get("return_rate_7d_pct"),
+                "days_of_supply": dos,
+            },
+            "rationale_zh": (
+                f"巡检触发 {alert_type.value}，结合库存风险({inv_out.get('risk_level')})"
+                "与投放表现自动生成止损/控流速方案。"
+            ),
+        }
+
+    conflicts = detect_cross_artifact_conflicts(
+        db,
+        category=product.category,
+        research_output={
+            "sku_code": product.sku_code,
+            "inventory_risk_level": inv_out.get("risk_level", "low"),
+            "bad_review_rate_pct": snapshot.get("bad_review_rate_7d_pct"),
+        },
+        listing_output=None,
+        creative_output=None,
+        ads_output=ads_out,
+        inventory_output=inv_out,
+        price_usd=current_price,
+        cost_usd=float(product.cost_usd),
+    )
+    arbitration = arbitrate_conflicts(conflicts)
+
+    # Enforce conflict arbitration compromise if ads scale-up conflicted with inventory/margin
+    if arbitration["has_conflicts"] and ads_out.get("recommendation") == "scale":
+        ads_out["recommendation"] = (
+            "pause" if inv_out.get("risk_level") == "stockout" else "hold"
+        )
+        ads_out["daily_budget_usd"] = (
+            0.0
+            if ads_out["recommendation"] == "pause"
+            else round(max(10.0, current_daily_spend * 0.5), 2)
+        )
+
+    write_actions: list[str] = []
+    proposed_price = current_price
+    if ads_out["recommendation"] in ("pause", "hold"):
+        write_actions.append(
+            f"ads_recommendation:{ads_out['recommendation']}:"
+            f"budget_{current_daily_spend}->{ads_out['daily_budget_usd']}"
+        )
+    if inv_out.get("block_ads_scale_up"):
+        proposed_price = round(current_price * 1.05, 2)
+        write_actions.append(f"price_velocity_control:{current_price}->{proposed_price}")
+        write_actions.append("restock_alert:urgent_core_sizes")
+
+    if not write_actions:
+        return None
+
+    change_diff = {
+        "alert_type": alert_type.value,
+        "trigger_key": trigger_key,
+        "sku_code": product.sku_code,
+        "before": {
+            "daily_spend_avg_7d_usd": current_daily_spend,
+            "price_usd": current_price,
+            "roas_7d": roas_7d,
+            "days_of_supply": dos,
+            "inventory_risk_level": inv_out.get("risk_level"),
+        },
+        "after": {
+            "recommendation": ads_out["recommendation"],
+            "daily_budget_usd": ads_out["daily_budget_usd"],
+            "proposed_price_usd": proposed_price,
+            "block_ads_scale_up": bool(inv_out.get("block_ads_scale_up", False)),
+            "write_actions": write_actions,
+        },
+        "conflict_arbitration": arbitration,
+    }
+
+    plan = TaskPlan(
+        task_uid=f"patrol_{uuid.uuid4().hex[:14]}",
+        thread_id=f"pthr_{uuid.uuid4().hex[:14]}",
+        store_id=store.id,
+        sku_id=product.id,
+        plan_mode=PlanMode.PATROL_PARTIAL.value,
+        trigger_source=TriggerSource.PATROL.value,
+        goal_text=f"Patrol auto-remediation ({alert_type.value}) for {product.sku_code}",
+        status=PlanStatus.AWAITING_APPROVAL.value,
+        conflict_report_json=arbitration["conflicts"],
+        final_summary_json={
+            "patrol_trigger_key": trigger_key,
+            "change_diff": change_diff,
+            "arbitration": arbitration,
+        },
+        created_by=actor_id,
+    )
+    db.add(plan)
+    db.flush()
+
+    proposed_payload = {
+        "patrol_trigger_key": trigger_key,
+        "alert_type": alert_type.value,
+        "inventory_alert": inv_out,
+        "ads_plan": ads_out,
+        "change_diff": change_diff,
+        "conflict_arbitration": arbitration,
+    }
+    publish_task, created = create_idempotent_publish_task(
+        db,
+        plan=plan,
+        product=product,
+        store=store,
+        proposed_payload=proposed_payload,
+        target_channel="patrol_remediation",
+        dedup_key=trigger_key,
+    )
+    if not created:
+        # Remove unused duplicate plan and reuse existing pending task's plan
+        db.delete(plan)
+        db.flush()
+
+    return {
+        "plan_id": publish_task.plan_id,
+        "publish_task_id": publish_task.id,
+        "action_hash": publish_task.action_hash,
+        "approval_created": created,
+        "change_diff": change_diff,
+        "arbitration": arbitration,
+    }
+
+
 def run_patrol_scan(
     db: Session,
     *,
     trigger_partial_agent: bool = False,
+    auto_generate_approval: bool = False,
     actor_id: int | None = None,
     llm_clients: dict[str, LLMClient] | None = None,
 ) -> dict[str, Any]:
@@ -68,8 +288,11 @@ def run_patrol_scan(
                 v.bad_review_rate_7d_pct,
                 v.return_rate_7d_pct,
                 v.days_of_supply,
+                v.orders_7d,
                 v.spend_7d,
-                v.roas_7d
+                v.roas_7d,
+                p.stock_qty,
+                p.size_stock_json
             FROM v_sku_metrics_summary v
             JOIN products p ON p.id = v.sku_id
             WHERE p.is_active = TRUE
@@ -80,6 +303,7 @@ def run_patrol_scan(
 
     alerts_created: list[dict[str, Any]] = []
     cooldown_skipped: list[dict[str, Any]] = []
+    approvals_created: list[dict[str, Any]] = []
 
     for row in rows:
         sku_id = int(row["sku_id"])
@@ -147,14 +371,51 @@ def run_patrol_scan(
                     )
                     break
 
-        # 3. Low ROAS with significant spend
+        # 3. Low ROAS / High ACOS with significant spend
         if spend_7d >= 200.0 and roas_7d is not None and roas_7d < 1.2:
+            acos_pct = round(100.0 / roas_7d, 1) if roas_7d > 0 else 999.0
             candidates.append(
                 (
                     PatrolAlertType.LOW_ROAS,
                     f"{sku_code}:low_roas",
-                    {"spend_7d": spend_7d, "roas_7d": roas_7d, "days_of_supply": dos},
-                    ["ads_diagnosis"],
+                    {
+                        "spend_7d": spend_7d,
+                        "roas_7d": roas_7d,
+                        "acos_7d_pct": acos_pct,
+                        "days_of_supply": dos,
+                    },
+                    ["inventory_alert", "ads_diagnosis"],
+                )
+            )
+
+        # 4. Inventory stockout / below safety stock days risk
+        inv_assess = assess_inventory_risk(
+            sku_code=sku_code,
+            stock_qty=int(row["stock_qty"] or 0),
+            size_stock_json=dict(row["size_stock_json"] or {}),
+            days_of_supply=dos,
+            orders_7d=int(row["orders_7d"] or 0),
+            return_rate_7d_pct=(
+                float(row["return_rate_7d_pct"])
+                if row["return_rate_7d_pct"] is not None
+                else None
+            ),
+        )
+        if inv_assess["block_ads_scale_up"]:
+            candidates.append(
+                (
+                    PatrolAlertType.STOCKOUT_RISK,
+                    f"{sku_code}:stockout_risk",
+                    {
+                        "stock_qty": int(row["stock_qty"] or 0),
+                        "days_of_supply": dos,
+                        "safety_stock_days": inv_assess["safety_stock_days"],
+                        "risk_level": inv_assess["risk_level"],
+                        "stockout_sizes": inv_assess["stockout_sizes"],
+                        "spend_7d": spend_7d,
+                        "roas_7d": roas_7d,
+                    },
+                    ["inventory_alert", "ads_diagnosis"],
                 )
             )
 
@@ -182,7 +443,48 @@ def run_patrol_scan(
                 continue
 
             plan_id: int | None = None
-            if trigger_partial_agent:
+            approval_info: dict[str, Any] | None = None
+            if auto_generate_approval and alert_type in (
+                PatrolAlertType.LOW_ROAS,
+                PatrolAlertType.STOCKOUT_RISK,
+                PatrolAlertType.BAD_REVIEW_SPIKE,
+            ):
+                product = db.get(Product, sku_id)
+                store = db.get(Store, store_id)
+                if product is not None and store is not None:
+                    try:
+                        approval_info = _diagnose_and_create_patrol_approval(
+                            db,
+                            product=product,
+                            store=store,
+                            alert_type=alert_type,
+                            trigger_key=trigger_key,
+                            snapshot=snapshot,
+                            actor_id=actor_id,
+                            llm_clients=llm_clients,
+                        )
+                        if approval_info is not None:
+                            plan_id = int(approval_info["plan_id"])
+                            if approval_info["approval_created"]:
+                                approvals_created.append(
+                                    {
+                                        "publish_task_id": approval_info["publish_task_id"],
+                                        "plan_id": plan_id,
+                                        "action_hash": approval_info["action_hash"],
+                                        "sku_code": sku_code,
+                                        "alert_type": alert_type.value,
+                                        "trigger_key": trigger_key,
+                                        "change_diff": approval_info["change_diff"],
+                                    }
+                                )
+                    except Exception as exc:
+                        logger.warning(
+                            "Patrol auto-approval failed for %s (%s): %s",
+                            sku_code,
+                            alert_type.value,
+                            exc,
+                        )
+            elif trigger_partial_agent:
                 try:
                     plan_detail = create_and_run_plan(
                         db,
@@ -223,6 +525,12 @@ def run_patrol_scan(
                     "alert_type": alert_type.value,
                     "trigger_key": trigger_key,
                     "plan_id": plan_id,
+                    "publish_task_id": (
+                        approval_info["publish_task_id"] if approval_info else None
+                    ),
+                    "action_hash": (
+                        approval_info["action_hash"] if approval_info else None
+                    ),
                     "status": alert.status,
                     "metrics_snapshot_json": snapshot,
                 }
@@ -233,8 +541,10 @@ def run_patrol_scan(
         "scanned_skus": len(rows),
         "alerts_created_count": len(alerts_created),
         "cooldown_skipped_count": len(cooldown_skipped),
+        "approvals_created_count": len(approvals_created),
         "alerts_created": alerts_created,
         "cooldown_skipped": cooldown_skipped,
+        "approvals_created": approvals_created,
     }
 
 

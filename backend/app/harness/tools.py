@@ -17,7 +17,7 @@ from app.data.metrics_service import (
     safe_ratio,
 )
 from app.db.models import MarketSignal, Review
-from app.harness.kb_service import search_kb
+from app.harness.kb_service import get_reject_experiences, search_kb
 
 
 def _check_product_scope(
@@ -168,10 +168,32 @@ def tool_search_kb(
     *,
     query: str,
     category: str | None = None,
+    platform: str | None = None,
     doc_type: str | None = None,
+    include_general: bool = True,
+    exclude_doc_types: set[str] | None = None,
     top_k: int = 5,
 ) -> dict[str, Any]:
-    return search_kb(db, query=query, category=category, doc_type=doc_type, top_k=top_k)
+    return search_kb(
+        db,
+        query=query,
+        category=category,
+        platform=platform,
+        doc_type=doc_type,
+        include_general=include_general,
+        exclude_doc_types=exclude_doc_types,
+        top_k=top_k,
+    )
+
+
+def tool_get_reject_experiences(
+    db: Session,
+    *,
+    category: str | None = None,
+    platform: str | None = None,
+    top_k: int = 3,
+) -> list[dict[str, Any]]:
+    return get_reject_experiences(db, category=category, platform=platform, top_k=top_k)
 
 
 # ---------------------------------------------------------------------

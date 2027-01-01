@@ -8,11 +8,13 @@ from langgraph.graph import END, START, StateGraph
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agents.conflict_checker import detect_cross_artifact_conflicts
+from app.agents.conflict_checker import arbitrate_conflicts, detect_cross_artifact_conflicts
 from app.agents.runner_base import SubAgentResult
+from app.agents.schemas import ProductBrief
 from app.agents.subagents import (
     run_ads_diagnosis_agent,
     run_creative_pack_agent,
+    run_inventory_alert_agent,
     run_listing_optimize_agent,
     run_product_research_agent,
 )
@@ -20,7 +22,7 @@ from app.core.config import get_settings
 from app.core.enums import ErrorCode, PlanMode, PlanStatus, StepStatus, TriggerSource
 from app.core.errors import AppError
 from app.data.metrics_service import resolve_product
-from app.db.models import Product, PublishTask, Store, TaskPlan, TaskStep
+from app.db.models import ComplianceRule, Product, PublishTask, Store, TaskPlan, TaskStep
 from app.db.session import get_session_factory
 from app.harness.approval_service import create_publish_task_for_plan
 from app.harness.checkpointer import get_checkpointer_context
@@ -28,13 +30,14 @@ from app.harness.llm_client import LLMClient
 
 STEP_DEFINITIONS: list[tuple[str, str, str, list[str]]] = [
     ("product_research", "product_research", "product_research", []),
+    ("inventory_alert", "inventory_alert", "inventory_alert", ["product_research"]),
     ("listing_optimize", "listing_optimize", "listing_optimize", ["product_research"]),
     ("creative_pack", "creative_pack", "creative_pack", ["product_research"]),
     (
         "ads_diagnosis",
         "ads_diagnosis",
         "ads_diagnosis",
-        ["product_research", "listing_optimize", "creative_pack"],
+        ["product_research", "inventory_alert", "listing_optimize", "creative_pack"],
     ),
 ]
 
@@ -50,18 +53,64 @@ class PlanGraphState(TypedDict):
     sku_id: int
     sku_code: str
     category: str
+    target_platform: str
     store_id: int
     window_days: int
     goal_text: str
     plan_mode: str
+    strict_brief_chain: bool
     active_steps: list[str]
     allowed_store_ids: list[int] | None
     created_by: int | None
     extra_instructions: dict[str, str]
+    product_brief: Annotated[dict[str, Any], _merge_dicts]
     step_outputs: Annotated[dict[str, Any], _merge_dicts]
     step_statuses: Annotated[dict[str, str], _merge_dicts]
     execution_trace: Annotated[list[str], operator.add]
     halted: bool
+
+
+def _build_initial_product_brief(
+    db: Session,
+    *,
+    product: Product,
+    store: Store | None,
+    research_output: dict[str, Any],
+) -> dict[str, Any]:
+    rules = db.scalars(
+        select(ComplianceRule)
+        .where(
+            ComplianceRule.is_active.is_(True),
+            ComplianceRule.severity == "BLOCK",
+            ComplianceRule.category.in_([product.category, "all"]),
+        )
+        .order_by(ComplianceRule.id.asc())
+        .limit(8)
+    ).all()
+    constraints = [f"{r.rule_code}: {r.name}" for r in rules]
+    pains = [
+        str(p.get("pain_point"))
+        for p in (research_output.get("top_pain_points") or [])
+        if p.get("pain_point")
+    ]
+    selling_points = [
+        str(s.get("insight"))
+        for s in (research_output.get("market_signals_summary") or [])
+        if s.get("insight")
+    ]
+    brief = ProductBrief(
+        sku_code=product.sku_code,
+        target_category=product.category,
+        target_platform=store.platform if store else "shopify",
+        core_pain_points=pains,
+        differentiated_selling_points=selling_points,
+        compliance_constraints=constraints,
+        fit_guidance_hint=str(research_output.get("fit_guidance_hint") or "unknown"),
+        inventory_risk_level=str(research_output.get("inventory_risk_level") or "low"),
+        insufficient_evidence=bool(research_output.get("insufficient_evidence", False)),
+        verified_listing_copy=None,
+    )
+    return brief.model_dump(mode="json")
 
 
 def _persist_step_result(
@@ -145,6 +194,7 @@ def _build_orchestrator_graph(
     *,
     llm_clients: dict[str, LLMClient] | None = None,
     default_llm_client: LLMClient | None = None,
+    strict_brief_chain: bool = False,
 ):
     """Build LangGraph StateGraph with true 02//03 parallel fan-out/fan-in."""
 
@@ -215,11 +265,84 @@ def _build_orchestrator_graph(
                     "execution_trace": [f"{step_key}:{res.status.lower()}"],
                 }
 
+            product = db.get(Product, state["sku_id"])
+            store = db.get(Store, state["store_id"])
+            initial_brief = (
+                _build_initial_product_brief(
+                    db,
+                    product=product,
+                    store=store,
+                    research_output=res.output_json or {},
+                )
+                if product is not None
+                else {}
+            )
             return {
+                "product_brief": initial_brief,
                 "step_outputs": {step_key: res.output_json},
                 "step_statuses": {step_key: StepStatus.SUCCEEDED.value},
                 "halted": False,
                 "execution_trace": [f"{step_key}:succeeded"],
+            }
+
+    def node_inventory_alert(state: PlanGraphState) -> dict[str, Any]:
+        step_key = "inventory_alert"
+        if state["step_statuses"].get(step_key) == StepStatus.SUCCEEDED.value:
+            return {"execution_trace": [f"{step_key}:reused"]}
+        if step_key not in state["active_steps"]:
+            return {
+                "step_statuses": {step_key: StepStatus.SKIPPED.value},
+                "execution_trace": [f"{step_key}:skipped"],
+            }
+
+        started = datetime.now(UTC)
+        with get_session_factory()() as db:
+            step = db.scalar(
+                select(TaskStep).where(
+                    TaskStep.plan_id == state["plan_id"], TaskStep.step_key == step_key
+                )
+            )
+            if step is not None:
+                step.status = StepStatus.RUNNING.value
+                step.input_ref_json = {"upstream": ["product_research"]}
+                step.started_at = started
+                db.commit()
+
+            try:
+                client = _client_for(step_key)
+                use_deterministic = (
+                    llm_clients is not None
+                    and step_key not in llm_clients
+                    and default_llm_client is None
+                )
+                res = run_inventory_alert_agent(
+                    db,
+                    sku_identifier=state["sku_id"],
+                    goal_text=state["goal_text"],
+                    allowed_store_ids=state["allowed_store_ids"],
+                    extra_instructions=state["extra_instructions"].get(step_key),
+                    llm_client=client,
+                    deterministic_only=use_deterministic,
+                    plan_id=state["plan_id"],
+                    step_id=step.id if step else None,
+                    created_by=state["created_by"],
+                )
+                _persist_step_result(db, state["plan_id"], step_key, res, started_at=started)
+            except Exception as exc:
+                if step is not None:
+                    step.status = StepStatus.FAILED.value
+                    step.error_reason = str(exc)
+                    step.finished_at = datetime.now(UTC)
+                    db.commit()
+                return {
+                    "step_statuses": {step_key: StepStatus.FAILED.value},
+                    "execution_trace": [f"{step_key}:failed"],
+                }
+
+            return {
+                "step_outputs": {step_key: res.output_json} if res.output_json else {},
+                "step_statuses": {step_key: res.status},
+                "execution_trace": [f"{step_key}:{res.status.lower()}"],
             }
 
     def node_listing_optimize(state: PlanGraphState) -> dict[str, Any]:
@@ -251,7 +374,9 @@ def _build_orchestrator_graph(
                     db,
                     sku_identifier=state["sku_id"],
                     research_brief=brief,
+                    product_brief=state.get("product_brief") or None,
                     goal_text=state["goal_text"],
+                    platform=state.get("target_platform", "all"),
                     extra_instructions=state["extra_instructions"].get(step_key),
                     llm_client=_client_for(step_key),
                     plan_id=state["plan_id"],
@@ -270,7 +395,17 @@ def _build_orchestrator_graph(
                     "execution_trace": [f"{step_key}:failed"],
                 }
 
+            brief_update: dict[str, Any] = {}
+            if res.status == StepStatus.SUCCEEDED.value and res.output_json:
+                brief_update = {
+                    "verified_listing_copy": res.output_json,
+                    "differentiated_selling_points": list(
+                        res.output_json.get("bullets") or []
+                    ),
+                }
+
             return {
+                "product_brief": brief_update,
                 "step_outputs": {step_key: res.output_json} if res.output_json else {},
                 "step_statuses": {step_key: res.status},
                 "execution_trace": [f"{step_key}:{res.status.lower()}"],
@@ -288,6 +423,36 @@ def _build_orchestrator_graph(
 
         started = datetime.now(UTC)
         brief = state["step_outputs"].get("product_research") or {}
+        shared_brief = dict(state.get("product_brief") or {})
+        if (
+            not shared_brief.get("verified_listing_copy")
+            and state["step_outputs"].get("listing_optimize")
+        ):
+            shared_brief["verified_listing_copy"] = state["step_outputs"]["listing_optimize"]
+
+        # In strict_brief_chain mode, never run creative_pack if listing_optimize failed Guardrails
+        if (
+            state.get("strict_brief_chain")
+            and "listing_optimize" in state["active_steps"]
+            and state["step_statuses"].get("listing_optimize") != StepStatus.SUCCEEDED.value
+        ):
+            with get_session_factory()() as db:
+                step = db.scalar(
+                    select(TaskStep).where(
+                        TaskStep.plan_id == state["plan_id"], TaskStep.step_key == step_key
+                    )
+                )
+                if step is not None:
+                    step.status = StepStatus.PAUSED_BY_DEPENDENCY.value
+                    step.error_reason = (
+                        "Paused: creative_pack requires Guardrails-verified ProductBrief listing"
+                    )
+                    db.commit()
+            return {
+                "step_statuses": {step_key: StepStatus.PAUSED_BY_DEPENDENCY.value},
+                "execution_trace": [f"{step_key}:paused_by_listing"],
+            }
+
         with get_session_factory()() as db:
             step = db.scalar(
                 select(TaskStep).where(
@@ -296,7 +461,15 @@ def _build_orchestrator_graph(
             )
             if step is not None:
                 step.status = StepStatus.RUNNING.value
-                step.input_ref_json = {"upstream": ["product_research"]}
+                upstream = (
+                    ["product_research", "listing_optimize"]
+                    if shared_brief.get("verified_listing_copy")
+                    else ["product_research"]
+                )
+                step.input_ref_json = {
+                    "upstream": upstream,
+                    "has_product_brief": bool(shared_brief),
+                }
                 step.started_at = started
                 db.commit()
 
@@ -305,7 +478,9 @@ def _build_orchestrator_graph(
                     db,
                     sku_identifier=state["sku_id"],
                     research_brief=brief,
+                    product_brief=shared_brief or None,
                     goal_text=state["goal_text"],
+                    platform=state.get("target_platform", "all"),
                     extra_instructions=state["extra_instructions"].get(step_key),
                     llm_client=_client_for(step_key),
                     plan_id=state["plan_id"],
@@ -336,7 +511,7 @@ def _build_orchestrator_graph(
         outputs = dict(state["step_outputs"])
 
         with get_session_factory()() as db:
-            for key in ("listing_optimize", "creative_pack"):
+            for key in ("inventory_alert", "listing_optimize", "creative_pack"):
                 if statuses.get(key) in (StepStatus.FAILED.value, StepStatus.NEEDS_HUMAN.value):
                     paused = _pause_downstream_steps(db, state["plan_id"], key)
                     _refresh_plan_totals(db, state["plan_id"])
@@ -390,7 +565,9 @@ def _build_orchestrator_graph(
                         db,
                         sku_identifier=state["sku_id"],
                         research_brief=outputs.get("product_research") or {},
+                        product_brief=state.get("product_brief") or None,
                         goal_text=state["goal_text"],
+                        platform=state.get("target_platform", "all"),
                         extra_instructions=hint_msg,
                         llm_client=_client_for(target_step_key),
                         plan_id=state["plan_id"],
@@ -402,7 +579,9 @@ def _build_orchestrator_graph(
                         db,
                         sku_identifier=state["sku_id"],
                         research_brief=outputs.get("product_research") or {},
+                        product_brief=state.get("product_brief") or None,
                         goal_text=state["goal_text"],
+                        platform=state.get("target_platform", "all"),
                         extra_instructions=hint_msg,
                         llm_client=_client_for(target_step_key),
                         plan_id=state["plan_id"],
@@ -476,7 +655,12 @@ def _build_orchestrator_graph(
             if step is not None:
                 step.status = StepStatus.RUNNING.value
                 step.input_ref_json = {
-                    "upstream": ["product_research", "listing_optimize", "creative_pack"]
+                    "upstream": [
+                        "product_research",
+                        "inventory_alert",
+                        "listing_optimize",
+                        "creative_pack",
+                    ]
                 }
                 step.started_at = started
                 db.commit()
@@ -488,6 +672,7 @@ def _build_orchestrator_graph(
                     research_brief=outputs.get("product_research") or {},
                     listing_draft=outputs.get("listing_optimize"),
                     creative_pack=outputs.get("creative_pack"),
+                    inventory_alert=outputs.get("inventory_alert"),
                     window_days=state["window_days"],
                     goal_text=state["goal_text"],
                     allowed_store_ids=state["allowed_store_ids"],
@@ -531,6 +716,12 @@ def _build_orchestrator_graph(
     def node_final_verify(state: PlanGraphState) -> dict[str, Any]:
         outputs = state["step_outputs"]
         with get_session_factory()() as db:
+            plan = db.get(TaskPlan, state["plan_id"])
+            product = db.get(Product, state["sku_id"])
+            store = db.get(Store, state["store_id"])
+            if plan is None or product is None or store is None:
+                return {"halted": True, "execution_trace": ["final_verify:missing_entities"]}
+
             conflicts = detect_cross_artifact_conflicts(
                 db,
                 category=state["category"],
@@ -538,23 +729,33 @@ def _build_orchestrator_graph(
                 listing_output=outputs.get("listing_optimize"),
                 creative_output=outputs.get("creative_pack"),
                 ads_output=outputs.get("ads_diagnosis"),
+                inventory_output=outputs.get("inventory_alert"),
+                price_usd=float(product.price_usd) if product.price_usd is not None else None,
+                cost_usd=float(product.cost_usd) if product.cost_usd is not None else None,
             )
-            plan = db.get(TaskPlan, state["plan_id"])
-            product = db.get(Product, state["sku_id"])
-            store = db.get(Store, state["store_id"])
-            if plan is None or product is None or store is None:
-                return {"halted": True, "execution_trace": ["final_verify:missing_entities"]}
 
             if conflicts:
-                plan.conflict_report_json = [c.to_dict() for c in conflicts]
+                arbitration = arbitrate_conflicts(conflicts)
+                plan.conflict_report_json = arbitration["conflicts"]
+                plan.final_summary_json = {
+                    "arbitration": arbitration,
+                    "sku_code": product.sku_code,
+                    "execution_trace": list(state["execution_trace"]),
+                }
                 plan.status = PlanStatus.NEEDS_HUMAN.value
                 plan.updated_at = datetime.now(UTC)
                 db.commit()
                 _refresh_plan_totals(db, state["plan_id"])
                 return {"halted": True, "execution_trace": ["final_verify:conflict_blocked"]}
 
+            final_brief = dict(state.get("product_brief") or {})
+            if outputs.get("listing_optimize"):
+                final_brief["verified_listing_copy"] = outputs["listing_optimize"]
+
             proposed_payload = {
+                "product_brief": final_brief or None,
                 "research_brief": outputs.get("product_research"),
+                "inventory_alert": outputs.get("inventory_alert"),
                 "listing_draft": outputs.get("listing_optimize"),
                 "creative_pack": outputs.get("creative_pack"),
                 "ads_plan": outputs.get("ads_diagnosis"),
@@ -571,6 +772,7 @@ def _build_orchestrator_graph(
                 "publish_task_id": publish_task.id,
                 "action_hash": publish_task.action_hash,
                 "sku_code": product.sku_code,
+                "product_brief": final_brief or None,
                 "steps_completed": [
                     k for k, v in state["step_statuses"].items() if v == StepStatus.SUCCEEDED.value
                 ],
@@ -587,7 +789,9 @@ def _build_orchestrator_graph(
     def route_after_research(state: PlanGraphState) -> list[str] | str:
         if state.get("halted"):
             return END
-        return ["listing_optimize", "creative_pack"]
+        if strict_brief_chain:
+            return "inventory_alert"
+        return ["inventory_alert", "listing_optimize", "creative_pack"]
 
     def route_after_cross_check(state: PlanGraphState) -> str:
         if state.get("halted"):
@@ -601,6 +805,7 @@ def _build_orchestrator_graph(
 
     builder = StateGraph(PlanGraphState)
     builder.add_node("product_research", node_product_research)
+    builder.add_node("inventory_alert", node_inventory_alert)
     builder.add_node("listing_optimize", node_listing_optimize)
     builder.add_node("creative_pack", node_creative_pack)
     builder.add_node("cross_check", node_cross_check)
@@ -608,13 +813,24 @@ def _build_orchestrator_graph(
     builder.add_node("final_verify", node_final_verify)
 
     builder.add_edge(START, "product_research")
-    builder.add_conditional_edges(
-        "product_research",
-        route_after_research,
-        ["listing_optimize", "creative_pack", END],
-    )
-    builder.add_edge("listing_optimize", "cross_check")
-    builder.add_edge("creative_pack", "cross_check")
+    if strict_brief_chain:
+        builder.add_conditional_edges(
+            "product_research",
+            route_after_research,
+            {"inventory_alert": "inventory_alert", END: END},
+        )
+        builder.add_edge("inventory_alert", "listing_optimize")
+        builder.add_edge("listing_optimize", "creative_pack")
+        builder.add_edge("creative_pack", "cross_check")
+    else:
+        builder.add_conditional_edges(
+            "product_research",
+            route_after_research,
+            ["inventory_alert", "listing_optimize", "creative_pack", END],
+        )
+        builder.add_edge("inventory_alert", "cross_check")
+        builder.add_edge("listing_optimize", "cross_check")
+        builder.add_edge("creative_pack", "cross_check")
     builder.add_conditional_edges(
         "cross_check",
         route_after_cross_check,
@@ -642,6 +858,7 @@ def create_and_run_plan(
     created_by: int | None = None,
     llm_clients: dict[str, LLMClient] | None = None,
     default_llm_client: LLMClient | None = None,
+    strict_brief_chain: bool = False,
 ) -> dict[str, Any]:
     """Create TaskPlan + TaskSteps and run LangGraph DAG with PostgresSaver persistence."""
     product = resolve_product(db, sku_identifier)
@@ -659,7 +876,10 @@ def create_and_run_plan(
         )
 
     if plan_mode == PlanMode.PATROL_PARTIAL and target_steps:
-        active_steps = list(dict.fromkeys(["product_research", *target_steps]))
+        expanded = ["product_research", *target_steps]
+        if "ads_diagnosis" in target_steps and "inventory_alert" not in expanded:
+            expanded.insert(1, "inventory_alert")
+        active_steps = list(dict.fromkeys(expanded))
     else:
         active_steps = [s[0] for s in STEP_DEFINITIONS]
 
@@ -695,19 +915,23 @@ def create_and_run_plan(
         )
     db.commit()
 
+    store = db.get(Store, product.store_id)
     initial_state: PlanGraphState = {
         "plan_id": plan.id,
         "sku_id": product.id,
         "sku_code": product.sku_code,
         "category": product.category,
+        "target_platform": store.platform if store else "all",
         "store_id": product.store_id,
         "window_days": window_days,
         "goal_text": goal_text,
         "plan_mode": plan_mode.value,
+        "strict_brief_chain": strict_brief_chain,
         "active_steps": active_steps,
         "allowed_store_ids": allowed_store_ids,
         "created_by": created_by,
         "extra_instructions": {},
+        "product_brief": {},
         "step_outputs": {},
         "step_statuses": {
             s[0]: (
@@ -720,7 +944,9 @@ def create_and_run_plan(
     }
 
     builder = _build_orchestrator_graph(
-        llm_clients=llm_clients, default_llm_client=default_llm_client
+        llm_clients=llm_clients,
+        default_llm_client=default_llm_client,
+        strict_brief_chain=strict_brief_chain,
     )
     with get_checkpointer_context() as checkpointer:
         graph = builder.compile(checkpointer=checkpointer)
@@ -799,19 +1025,34 @@ def resume_plan(
     plan.updated_at = datetime.now(UTC)
     db.commit()
 
+    store = db.get(Store, plan.store_id)
+    reused_brief: dict[str, Any] = {}
+    if reused_outputs.get("product_research"):
+        reused_brief = _build_initial_product_brief(
+            db,
+            product=product,
+            store=store,
+            research_output=reused_outputs["product_research"],
+        )
+        if reused_outputs.get("listing_optimize"):
+            reused_brief["verified_listing_copy"] = reused_outputs["listing_optimize"]
+
     resume_state: PlanGraphState = {
         "plan_id": plan.id,
         "sku_id": product.id,
         "sku_code": product.sku_code,
         "category": product.category,
+        "target_platform": store.platform if store else "all",
         "store_id": product.store_id,
         "window_days": int(patch.get("window_days", 7)),
         "goal_text": str(patch.get("goal_text") or plan.goal_text),
         "plan_mode": plan.plan_mode,
+        "strict_brief_chain": False,
         "active_steps": active_steps,
         "allowed_store_ids": allowed_store_ids,
         "created_by": actor_id or plan.created_by,
         "extra_instructions": dict(extra_instructions),
+        "product_brief": reused_brief,
         "step_outputs": reused_outputs,
         "step_statuses": reused_statuses,
         "execution_trace": [],
